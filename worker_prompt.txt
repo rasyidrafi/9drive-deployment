@@ -1,0 +1,3 @@
+Read `worker/README.md`, `contracts/worker/v1/PROTOCOL.md`, and `worker/examples/local_classifier.py`. If you are in the `9drive-deployment` repository, these paths are relative to the `9drive/` submodule.
+
+Inspect available hardware, recommend a suitable classification model, implement a compatible worker plugin, configure the required environment variables, verify connectivity to the orchestrator, and guide me through secure worker enrollment. Never expose credentials.
