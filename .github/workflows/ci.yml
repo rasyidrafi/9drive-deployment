@@ -1,0 +1,51 @@
+name: Deployment CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Install media test tools
+        run: sudo apt-get update -q && sudo apt-get install -y ffmpeg
+      - name: Build and test both services
+        run: 9drive/scripts/verify.sh
+      - name: Validate deployment and simulate release failures
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-test-only
+          MYSQL_PASSWORD: disposable-test-only
+          JWT_ACCESS_SECRET: disposable-fixture-only-no-real-data-allowed
+          TOKEN_ENCRYPTION_KEY: isolated-ephemeral-fixture-only-12345
+        run: |
+          docker compose config -q
+          bash -n ops/release/deploy.sh
+          python3 ops/release/test_release.py
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Isolated Chromium, MySQL and S3 integration
+        run: 9drive/e2e/run.sh

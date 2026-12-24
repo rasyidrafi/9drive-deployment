@@ -1,0 +1,66 @@
+name: Production Deploy
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Deployment CI]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.NINE_DRIVE_DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'workflow_run' &&
+         vars.NINE_DRIVE_AUTO_DEPLOY == 'true' &&
+         github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.head_branch == 'main' &&
+         github.event.workflow_run.head_repository.id == github.event.repository.id))
+    environment: production
+    runs-on:
+      group: 9drive-production
+      labels: [self-hosted, linux, 9drive-production]
+    concurrency:
+      group: 9drive-production-release
+      cancel-in-progress: false
+    timeout-minutes: 75
+    steps:
+      # Checkout current main after any environment approval and concurrency wait.
+      # No artifacts, caches, or code from the triggering CI run are consumed.
+      - name: Checkout current main and its pinned submodule
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/heads/main
+          submodules: true
+          persist-credentials: false
+          clean: true
+
+      - name: Verify candidate is still current main
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          if [[ ! "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ || "$(git rev-parse --verify HEAD)" != "$EXPECTED_SHA" ]]; then
+            echo 'Refusing deployment: the selected commit is not current main.' >&2
+            exit 1
+          fi
+
+      - name: Roll out app images and verify readiness
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          RELEASE_ENV_FILE: ${{ vars.NINE_DRIVE_ENV_FILE }}
+          RELEASE_STATE_DIR: ${{ vars.NINE_DRIVE_STATE_DIR }}
+          RELEASE_PROJECT: ${{ vars.NINE_DRIVE_COMPOSE_PROJECT }}
+        run: |
+          : "${RELEASE_ENV_FILE:?Configure NINE_DRIVE_ENV_FILE in production}"
+          : "${RELEASE_STATE_DIR:?Configure NINE_DRIVE_STATE_DIR in production}"
+          : "${RELEASE_PROJECT:?Configure NINE_DRIVE_COMPOSE_PROJECT in production}"
+          ops/release/deploy.sh --expected-sha "$EXPECTED_SHA" --external-env \
+            --env-file "$RELEASE_ENV_FILE" --state-dir "$RELEASE_STATE_DIR" --project "$RELEASE_PROJECT"
