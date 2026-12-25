@@ -211,10 +211,13 @@ before and during streaming. Provider credentials and URLs never reach the worke
 - Lease/worker invalid or expired: `409 LEASE_STALE` (or `401 MEDIA_AUTH_INVALID` if the
   credential/worker was revoked); treat as lease lost and abort.
 
-Use bounded reads for videos rather than downloading the whole file: the profile-1 worker reads
-a bounded head window (512 KiB) and, for non-faststart `video/mp4`/`video/quicktime` files
-without a complete `moov` in the head, a bounded tail window (512 KiB). Still images are
-bounded to 16 MiB for full-image decoding. Do not request unbounded full-video downloads. The
+Use bounded reads rather than downloading a whole large video. The built-in worker seeks
+through lease-scoped 512 KiB windows (at most 10 distinct windows per attempt), and reads
+an image at most once, up to 16 MiB. These are internal choices, **not** a sampling contract
+for external workers. An approved worker chooses the poster; no timestamps, scores or
+additional frames are required. The server validates the lease and the submitted WebP,
+not its visual quality. It never re-fetches the original to compare a poster or sends a
+completed result to a second worker for ranking. The
 server may internally read the complete image for capture-date enrichment while returning only
 the requested range; this requires no extra client action.
 

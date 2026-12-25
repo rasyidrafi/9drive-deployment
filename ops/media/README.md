@@ -154,3 +154,13 @@ revocation, expiry and source replacement invalidate further input/result
 calls. External worker examples, expiry, rotation and revocation (including
 owner scoping and explicit per-task approval) are documented alongside the
 protocol and admin UI.
+
+## Smart posters (built-in worker)
+
+The worker image includes `9drive-video`, a C helper built against Alpine's libavformat, libavcodec, libavutil and libswscale. The helper gets only source length and bounded byte ranges over pipes. It never gets the worker token, provider credentials or a source URL. Image sequences use bounded compositing or restricted FFmpeg/ffprobe pipes. No AI service, extra port, volume, flag or schema migration is needed.
+
+The worker periodically reports `media.render` aggregate counts when it has work. `sampled` means multiple candidates were available. `single` includes normal stills and degraded single-candidate results. `requests` and `bytes` are attempts made to the input API, not a provider invoice. `ms` is cumulative wall time across render calls, not a percentile or CPU time. Failed publication and job retries are still tracked by Jobs. Do not log originals or credentials to investigate selection.
+
+Existing posters are not invalidated. To verify an upgrade, use **new synthetic files**: a GIF with transparent or black opening, an animated WebP and an indexed movie with later visible content. Confirm the job was claimed by `builtin` before judging its strategy. Do not change routing on a live user's account for testing. External workers are trusted to choose their own posters; the server only enforces the normal result and security contract.
+
+For a worker-only rollout on an existing profile-1 installation, record the running image ID (`docker inspect -f '{{.Image}}' "$(docker compose ps -q media-worker)"`), tag it locally, and build `docker compose build media-worker`. Confirm there are no in-progress built-in leases before replacing it with `docker compose up -d --no-build --no-deps media-worker`. Verify heartbeat, service health, new posters and cache hits. On regression, retag the saved image to the worker's Compose image name, then recreate just `media-worker` with `--no-build --no-deps --force-recreate`. Do not clear durable outputs, reset jobs, rotate tokens or restore an old database. Follow the standard release procedure instead if changing other services at the same time.

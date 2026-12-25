@@ -1,6 +1,6 @@
 # Smart thumbnail generation for animated images and videos
 
-Status: implementation plan, not shipped. Baseline: application `9cadc61`, deployment `c3fc437`. All new limits and targets below are proposed acceptance criteria, not measured results. A failing gate requires tuning and a rerun or an explicit scope decision, not a silent relaxation.
+Original implementation plan. See [implementation and verification](smart-thumbnail-results.md) for actual behavior, evidence and remaining gates. Baseline: application `9cadc61`, deployment `c3fc437`. All new limits and targets below are proposed acceptance criteria, not measured results. A failing gate requires tuning and a rerun or an explicit scope decision, not a silent relaxation.
 
 ## Definition of done
 
@@ -11,7 +11,7 @@ Status: implementation plan, not shipped. Baseline: application `9cadc61`, deplo
 Completion requires all of the following, not just a working scoring function:
 
 - [ ] Built-in worker, with AI disabled and no external worker, passes the mandatory format and quality matrices below on production-equivalent CPU-only limits. No upload action or settings change needed.
-- [ ] Tests prove actual timestamps span early, middle and late content, including a long video with a black opening longer than the old decode window. A later keyframe, not an arbitrary byte offset, supplies the winning image.
+- [x] Tests prove actual timestamps span early, middle and late content, including a long video with a black opening longer than the old decode window. A later keyframe, not an arbitrary byte offset, supplies the winning image.
 - [ ] GIF and animated WebP output matches a fully composited reference at the selected time. Static variants and existing still formats retain orientation, color, transparency and dimensions.
 - [ ] Bounded fallback, cancellation, malformed input, concurrency, lease fencing, authentication and external worker eligibility pass the release gates. No unlimited downloads, resource escapes, or stale results.
 - [ ] Existing valid posters stay cached. Newly generated built-in posters appear in grid, list, gallery, album and preview without repeated provider reads. External results pass the zero-duplicate-work tests in section 5.
@@ -44,7 +44,7 @@ Inspect authenticated bytes with bounded container/decoder metadata, not filenam
 
 ## 3. Selection pipeline
 
-Keep I/O and decoding inside the media renderer; the API schedules, authorizes and validates output. Suggested new modules under `backend/src/modules/media-renderer/`: `timeline.ts` (pure planning), `animation.ts`, `video-reader.ts`, `frame-score.ts` (pure scoring), `budget.ts` (shared request/decode limits). Keep the output encoder single and reuse safe helpers from `files/thumbnail-media.ts`. No second registry or parallel thumbnail cache. Do not alter `modules/ai/still-preview.ts`.
+Keep I/O and decoding inside the media renderer; the API schedules, authorizes and validates output. Separate generic sampling (`backend/src/modules/media-frames/`) from poster encoding (`backend/src/modules/media-renderer/`): `timeline.ts` (pure planning), `animation.ts`, `video-reader.ts`, `frame-score.ts` (pure scoring), `budget.ts` (shared request/decode limits). Keep the output encoder single and share the bounded still decoder in `media-frames/still.ts`. No second registry or parallel thumbnail cache. Keep AI behavior unchanged; update direct imports when moving shared code.
 
 1. Establish one monotonic deadline and budget object for the entire attempt. Probe once, reserve fallback resources, and retain any valid opening frame. Do not reset counters on seek, decoder restart, or fallback.
 2. Request five targets at 10%, 30%, 50%, 70% and 90% of displayed duration, plus an opening candidate. Short sources use distinct available frames. Collapse duplicate targets and near-identical actual frames, retaining their temporal coverage. If capacity remains, sample a missed interval around a scene change or an unsampled part of the timeline, never more than eight scored candidates.
@@ -64,7 +64,7 @@ Never estimate seek positions with `fileSize × timeFraction`. Variable bitrate,
 - Start with ≤512 KiB at the head. Reuse bytes for source probing and the first candidate. If needed, read ≤512 KiB at the tail for MP4/MOV metadata or WebM cues. Merge overlap and reuse cached intervals. Small sources fitting in the initial window need only one provider read.
 - Identify the primary timed video track, track timescale, presentation offset, duration and valid seek points. Account for edit lists, B-frame presentation order, keyframe dependencies and cluster boundaries. Use the demuxer's validated index rather than inventing an index for fragmented MP4, absent WebM cues or damaged metadata.
 - Prioritize middle, then early and late points before refinement. Seek to the preceding sync sample; decode forward only within budget, using the closest valid displayed frame if the exact target is unreachable. Record actual timestamps in test traces. Adjacent targets sharing a GOP reuse work. A cached span must not trigger another provider request.
-- Unknown duration, sparse index, very long GOP, high bitrate or incomplete metadata: use safe reachable sync samples, then representative prefix selection, then first valid frame. Keep existing safe MOV relocation only where it serves bounded prefix decoding. A malformed or unauthorized range is not permission to retry a full download.
+- Unknown duration, sparse index, very long GOP, high bitrate or incomplete metadata: use safe reachable sync samples, then representative prefix selection, then first valid frame. Use the seekable demuxer directly for MOV metadata; remove the standalone relocation parser. A malformed or unauthorized range is not permission to retry a full download.
 - For each read verify exact range, total length, source identity and expected encoding; reject ignored Range (`200` on a partial request), inconsistent totals and truncated reads. Recheck the lease on every request and final publish. Cancel outstanding streams immediately on abort. Do not mix bytes from separate versions; use provider revision/conditional reads where available. Explicitly document residual out-of-band S3 overwrite risk if no immutable provider version is available.
 
 ### Deterministic visual scoring
