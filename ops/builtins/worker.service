@@ -1,0 +1,18 @@
+[Unit]
+Description=9Drive local AI workers
+After=network.target
+
+[Service]
+WorkingDirectory=%h/.local/share/9drive/@RELEASE@
+ExecStart=%h/.local/share/9drive/runtime/bin/python -B -m nine_drive_worker.builtins serve %h/.local/share/9drive/credentials.json
+Environment=OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=2 TOKENIZERS_PARALLELISM=false HF_HUB_OFFLINE=1 NO_PROXY=127.0.0.1
+Restart=on-failure
+RestartSec=10
+CPUQuota=600%
+MemoryMax=10G
+Nice=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

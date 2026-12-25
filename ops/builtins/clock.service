@@ -1,0 +1,7 @@
+[Unit]
+Description=Run due 9Drive cloud classification schedules
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker --context @CONTEXT@ exec @BACKEND@ node dist/modules/ai/cloud-clock.js
+TimeoutStartSec=55min

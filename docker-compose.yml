@@ -26,6 +26,7 @@ services:
         condition: service_healthy
     environment:
       AI_ENABLED: ${AI_ENABLED:-false}
+      AI_CLOUD_CLOCK: ${AI_CLOUD_CLOCK:-internal}
       AI_REDIS_HOST: ${AI_REDIS_HOST:-}
       DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}
       APP_PORT: 4000

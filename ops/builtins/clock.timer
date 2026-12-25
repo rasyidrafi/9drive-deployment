@@ -1,0 +1,10 @@
+[Unit]
+Description=Check 9Drive cloud schedules hourly (UTC)
+
+[Timer]
+OnCalendar=*-*-* *:00:00 UTC
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
