@@ -148,7 +148,7 @@ Same default script, browser, 5,100 items, three additional Gallery pages and 25
 | Repeat requests | 0 | 0 |
 | Final live URLs / compressed bytes | 128 / 29,184 | 72 / 16,416 |
 
-Zero tile times mean “already ready when observed”, not zero browser painting time. Remount p95 includes loading the Gallery metadata. The initial tile counts differ: the new Gallery waits for actual canvas dimensions before mounting the grid. Previously, a transient 1px row estimate started work that was then cancelled. Files still mounts the full list: even with zero thumbnail requests it took 2,288.7 ms to show the large desktop grid. File-list virtualization is a separate opportunity.
+Zero tile times mean “already ready when observed”, not zero browser painting time. Remount p95 includes loading the Gallery metadata. The initial tile counts differ: the new Gallery waits for actual canvas dimensions before mounting the grid. Previously, a transient 1px row estimate started work that was then cancelled. Files still mounts the full list: even with zero thumbnail requests it took 2,288.7 ms to show the large desktop grid. See the follow-up below for the virtualized implementation.
 
 With `--load-more-pages 9` the working set exceeded 160 entries. Desktop and mobile peaked at 163 and 162 live URLs respectively, including transient and pending consumers outside the resident LRU. Returning to Files after eviction required 29 desktop fetches. Actual in-document logout released **326/326 desktop and 168/168 mobile URLs**, leaving zero live bytes. This stress run still had zero requests on all eight initial remounts. Physical memory pressure on a real phone was not simulated.
 
@@ -157,3 +157,19 @@ With `--load-more-pages 9` the working set exceeded 160 entries. Desktop and mob
 Measured: real built React app DOM/interaction, 5,100-item mocked dataset, repeated SPA remounts, scroll unmount/remount, preview filmstrip, deterministic pagination, desktop cross-view Files grid, mobile viewport/DPR/touch layout, thumbnail network counts/bytes/versioned eligibility, DOM tile-ready and visible-ready percentiles, URL object lifetime/leaks, and non-media exclusion.
 
 Not covered by this browser benchmark: real backend auth/DB/provider/storage latency, HTTP conditional `200→304` revalidation (responses are deliberately mocked no-store), server-side queue generation or worker completion, cross-account switching, album cover hooks (albums mock is empty), face thumbnails/People UI and AI overlays, browser reload with HTTP cache enabled, true slow-network throttling beyond the fixed per-response delay, and production hardware/network performance. These remain unit/integration/e2e or staging checks; no production resources were used for these measurements.
+
+
+## Follow-up: My Drive grid and list virtualization
+
+Run the optimized command above with `--check-files`. Use the default 5,100 media items plus two documents. The script checks the mounted range, layout, final partial row, focus across a scroll jump, selection after unmount/remount, and a desktop resize from 1280 to 690 pixels and back. The extra checks run after Files readiness and before logout; their requests are not part of `files_open`.
+
+For more than 80 files the UI measures a real row and the CSS column count, keeps a viewport plus overscan, and pins focused controls, their Tab neighbours and the drag source. The full array remains available for sorting, selecting all and preview navigation. This does not paginate the API or virtualize folders. Browser find-in-page can only match mounted content; use app search for the full library.
+
+| Mode | Items mounted at start / end (of 5,102) |
+| --- | ---: |
+| Desktop grid | 42 / 46 |
+| Desktop list | 15 / 20 |
+| Mobile grid | 21 / 28 |
+| Mobile list | 16 / 22 |
+
+In the same synthetic SPA scenario, desktop Files visible readiness changed from 2,288.7 ms (Phase 2 before virtualization) to 488.9 ms, with zero additional thumbnail requests in both cases. The mobile viewport measured 472.3 ms after virtualization. These are single-step readings, not percentiles or production latency. A stress test found that fractional row measurements could accumulate roughly 80px of drift by the final list row; the virtual stride uses integer layout height so it stays independent of the sampled row's scroll position.
