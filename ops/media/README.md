@@ -23,7 +23,7 @@ private persistent volumes are created automatically:
 Before Node starts, `backend` runs the credential wrapper
 (`9drive/backend/docker/backend-entrypoint.sh`) and `media-worker` runs
 `9drive/backend/docker/media-worker-entrypoint.sh`. The Node helper
-(`9drive/backend/docker/media-token.cjs`) creates a 256-bit random token
+(`9drive/backend/docker/worker-token.cjs`) creates a 256-bit random token
 (64 lowercase hex characters) once, using an atomic hard link so concurrent
 first starts settle on one value. The token is stored at
 `/var/lib/9drive/media-secrets/token` with private permissions (directory
@@ -164,3 +164,9 @@ The worker periodically reports `media.render` aggregate counts when it has work
 Existing posters are not invalidated. To verify an upgrade, use **new synthetic files**: a GIF with transparent or black opening, an animated WebP and an indexed movie with later visible content. Confirm the job was claimed by `builtin` before judging its strategy. Do not change routing on a live user's account for testing. External workers are trusted to choose their own posters; the server only enforces the normal result and security contract.
 
 For a worker-only rollout on an existing profile-1 installation, record the running image ID (`docker inspect -f '{{.Image}}' "$(docker compose ps -q media-worker)"`), tag it locally, and build `docker compose build media-worker`. Confirm there are no in-progress built-in leases before replacing it with `docker compose up -d --no-build --no-deps media-worker`. Verify heartbeat, service health, new posters and cache hits. On regression, retag the saved image to the worker's Compose image name, then recreate just `media-worker` with `--no-build --no-deps --force-recreate`. Do not clear durable outputs, reset jobs, rotate tokens or restore an old database. Follow the standard release procedure instead if changing other services at the same time.
+
+## Compression service
+
+`compression-worker` uses the same image build and token helper but **not** the thumbnail token or output volume. The backend creates the credential on `compression_secrets`; only this worker receives a read-only mount. Preserve both secrets volumes across upgrades. Default: images only, one slot, no automatic uploads. Set `COMPRESSION_VIDEO_ENABLED=true` and recreate the compressor to opt into local video. Its 2 GiB scratch must fit both files: for large video prefer a separately provisioned external worker. Never raise CPU or scratch limits without sizing the memory cgroup. Do not log request arguments, authentication headers, preview tokens or provider upload URLs.
+
+See [compression operations and release boundaries](../../docs/file-compression-worker.md#implementation-notes-and-rollout-boundaries) and [external setup](../../9drive/README.md#file-compression-workers). Do not grant compression credentials to an untrusted thumbnail worker. Pausing a worker invalidates its leases, not owner review decisions.

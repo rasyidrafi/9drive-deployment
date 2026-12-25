@@ -91,6 +91,17 @@ function validateConfig(config, label, { expectMediaWorker = true, thumbnailSwit
   if (backend.environment?.THUMBNAIL_CACHE_DIR) fail(`${label} still sets THUMBNAIL_CACHE_DIR`)
   if (!backend.environment?.MEDIA_OUTPUT_DIR) fail(`${label} backend is missing MEDIA_OUTPUT_DIR`)
   if (expectMediaWorker) {
+    const compressor = services['compression-worker']
+    if (!compressor || compressor.profiles || compressor.ports?.length || compressor.user !== '10001:10001' ||
+        !compressor.read_only || !compressor.cap_drop?.includes('ALL') || !compressor.deploy?.resources?.limits?.pids || !compressor.mem_limit ||
+        String(compressor.build?.args?.AI_ENABLED) !== 'false' || !compressor.depends_on?.backend ||
+        compressor.environment?.COMPRESSION_VIDEO_ENABLED !== 'false' || compressor.environment?.COMPRESSION_IMAGE_ENABLED !== 'true') {
+      fail(`${label} needs an isolated, limited, image-only default compression worker`)
+    }
+    if (compressor.environment?.COMPRESSION_WORKER_TOKEN || backend.environment?.COMPRESSION_WORKER_TOKEN ||
+        compressor.volumes?.some(item => item.source !== 'compression_secrets')) fail(`${label} exposes credentials to compression`)
+    checkVolume(backend, 'compression_secrets', '/var/lib/9drive/compression-secrets', false, `${label} backend`)
+    checkVolume(compressor, 'compression_secrets', '/var/lib/9drive/compression-secrets', true, `${label} compressor`)
     if (!backend.environment?.MEDIA_WORKER_TOKEN_FILE) fail(`${label} backend is missing MEDIA_WORKER_TOKEN_FILE`)
     checkVolume(backend, 'media_secrets', '/var/lib/9drive/media-secrets', false, `${label} backend`)
     checkVolume(backend, 'media_outputs', '/var/lib/9drive/media', false, `${label} backend`)
@@ -162,7 +173,7 @@ function runSourceChecks() {
 }
 
 function runTokenChecks() {
-  const helper = path.join(root, '9drive/backend/docker/media-token.cjs')
+  const helper = path.join(root, '9drive/backend/docker/worker-token.cjs')
   const dir = mkdtempSync(path.join(temp, 'token-'))
   const tokenFile = path.join(dir, 'nested', 'token')
   const run = (args, options = {}) => execFileSync(process.execPath, [helper, ...args], {
@@ -182,7 +193,7 @@ function runTokenChecks() {
   try { run(['check', bad]) } catch { rejected = true }
   if (!rejected) fail('token helper accepted a weak credential')
   const entrypoint = path.join(root, '9drive/backend/docker/backend-entrypoint.sh')
-  const env = { ...process.env, MEDIA_WORKER_TOKEN_FILE: tokenFile, MEDIA_TOKEN_HELPER: helper }
+  const env = { ...process.env, MEDIA_WORKER_TOKEN_FILE: tokenFile, COMPRESSION_WORKER_TOKEN_FILE: path.join(dir, 'compression','token'), WORKER_TOKEN_HELPER: helper }
   const seen = execFileSync('sh', [entrypoint, 'sh', '-c', 'printf %s "${MEDIA_WORKER_TOKEN:-}"'], {
     env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -191,6 +202,9 @@ function runTokenChecks() {
   const workerSeen = execFileSync('sh', [workerEntrypoint, 'sh', '-c', 'printf %s "${MEDIA_WORKER_TOKEN:-}"'], {
     env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   })
+  const compressionEntry = path.join(root, '9drive/backend/docker/compression-worker-entrypoint.sh')
+  const separate = execFileSync('sh', [compressionEntry, 'sh', '-c', 'printf %s "${COMPRESSION_WORKER_TOKEN:-}"'], { env, encoding: 'utf8' })
+  if (!/^[0-9a-f]{64}$/.test(separate) || separate === workerSeen) fail('compressor must have a separate credential')
   if (workerSeen !== before) fail('media worker wrapper did not load MEDIA_WORKER_TOKEN before exec')
   return true
 }

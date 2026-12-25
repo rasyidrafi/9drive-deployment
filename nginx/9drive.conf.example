@@ -1,10 +1,14 @@
+# Do not put preview capabilities or other query parameters in access logs.
+log_format nine_drive '$remote_addr $request_method $uri $status $body_bytes_sent';
 server {
+    access_log /var/log/nginx/access.log nine_drive;
     listen TAILSCALE_IPV4:80;
     server_name drive.example.com;
     return 308 https://drive.example.com$request_uri;
 }
 
 server {
+    access_log /var/log/nginx/access.log nine_drive;
     listen TAILSCALE_IPV4:443 ssl;
     server_name drive.example.com;
     ssl_certificate /etc/letsencrypt/live/drive.example.com/fullchain.pem;

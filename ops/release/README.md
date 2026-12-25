@@ -2,15 +2,15 @@
 
 > **First media-worker release:** `20270102000000_media` renames the worker registry from `ai_workers` to `workers`. There is no compatibility view. Use a fresh database or a coordinated maintenance cutover with a verified pre-migration backup. Do **not** use automatic image-only rollback across this migration: stop writers and restore the matching database and images together. Normal image-only release automation is for subsequent schema-compatible releases.
 
-`deploy.sh` releases the backend, frontend and built-in media worker from the
-`9drive` gitlink in a clean deployment checkout. It uses this repository’s root
-`docker-compose.yml` against an **existing** Compose project. It will not
-bootstrap a new stack: it requires one healthy MySQL container and one running
-backend and frontend to which it can roll back. The existing and new backend
-and frontend services must publish the standard loopback ports
-(`127.0.0.1:4000` and `127.0.0.1:5173`). A running media worker is rollback-safe
-when present; a pre-media stack without one is upgraded and the candidate
-worker is removed again on rollback.
+`deploy.sh` releases the backend, frontend and built-in media and compression
+workers from the `9drive` gitlink in a clean deployment checkout. It uses this
+repository’s root `docker-compose.yml` against an **existing** Compose project.
+It will not bootstrap a new stack: it requires one healthy MySQL container and
+one running backend and frontend to which it can roll back. The existing and new
+backend and frontend services must publish the standard loopback ports
+(`127.0.0.1:4000` and `127.0.0.1:5173`). A running media worker or compression
+worker is rollback-safe when present; a stack without either is upgraded and
+each newly introduced worker is removed again on rollback independently.
 
 ## Local operation
 
@@ -41,12 +41,16 @@ cover direct Docker/Compose work; do not manually change containers or prune
 images concurrently with a release. Do not edit the checkout or env file during
 a release. Optionally pass `--expected-sha` to require a specific deployment commit.
 
-The script tags the running image IDs, builds all candidates without replacing
-running containers, then recreates backend and checks HTTP 200 on `/ready`. It
-recreates the media worker next and frontend only after backend readiness,
-then checks the frontend HTML app shell over loopback. It also checks `/api/ready` through frontend nginx so an HTML fallback cannot pass as a working API. It verifies the running image IDs and the original MySQL container.
-On failure after recreation starts it uses the retained original images for
-any touched app services (removing a newly introduced media worker when the
+The script tags the running image IDs (including each worker image that is
+running), builds all candidates without replacing running containers, then
+recreates backend and checks HTTP 200 on `/ready`. It recreates the built-in
+media worker and compression worker next, in that order, and frontend only
+after backend readiness, then checks the frontend HTML app shell over loopback.
+It also checks `/api/ready` through frontend nginx so an HTML fallback cannot
+pass as a working API. It verifies the running image IDs of all four services
+and the original MySQL container. On failure after recreation starts it uses the
+retained original images for any touched app services (restoring existing
+workers or removing a newly introduced media or compression worker when the
 baseline had none), verifies them, and exits nonzero even if rollback works. An existing pre-`/ready` backend is accepted only if `/ready` is HTTP 404
 and `/health` is HTTP 200. That exception also applies to its rollback; **a new
 backend must always pass `/ready`**. Ingress and browser behavior are not tested
@@ -113,8 +117,10 @@ passed as a GitHub secret or copied into the workspace.
 
 A surviving `<project>.pending` symlink blocks subsequent deployments. It
 points to private release state containing `baseline` (the original image and
-MySQL container IDs) and `rollback.yml` (the original app image tags). A hard
-kill, daemon outage, or incompatible migration can prevent automatic recovery.
+MySQL container IDs, including any media or compression worker image IDs) and
+`rollback.yml` (the original app image tags, plus original worker tags when
+present). A hard kill, daemon outage, or incompatible migration can prevent
+automatic recovery.
 Disable Actions deployment while investigating, confirm there is no active
 release, and acquire the same host lock before operator intervention. Keep the
 checkout and env file used by the interrupted release available. Inspect the
@@ -133,11 +139,12 @@ docker --host unix:///var/run/docker.sock compose --project-name "$project" --en
 
 Use a local Docker CLI context and no inherited Compose/app overrides for
 operator recovery, just as the script does. Verify backend `/ready` (or `/health`
-for a confirmed legacy backend); repeat for `frontend` if needed and verify its
-app shell. Confirm the original MySQL container is still healthy and both apps
-use the expected image IDs. Remove the pending symlink only once the project is
-back in a known good state; keep the recorded baseline if investigation is
-ongoing. If all app images were restored but readiness is failing, investigate
+for a confirmed legacy backend); restore `media-worker` and `compression-worker`
+when they were present in the baseline (or remove them when they were not), and
+repeat for `frontend` if needed and verify its app shell. Confirm the original
+MySQL container is still healthy and all restored services use the expected
+image IDs. Remove the pending symlink only once the project is back in a known
+good state; keep the recorded baseline if investigation is ongoing. If all app images were restored but readiness is failing, investigate
 migration compatibility; do not assume rolling back an image reverts a schema.
 Old and candidate image tags are retained for recovery. Manage their retention
 outside deployment, only after confirming which tags and images remain in use.
@@ -150,4 +157,6 @@ python3 ops/release/test_release.py -v
 ```
 
 Tests create temporary repositories and run with stub Docker and curl binaries;
-they do not read the project `.env` or touch the real Docker daemon.
+they do not read the project `.env` or touch the real Docker daemon. The
+simulation covers release, failure and rollback for both the media and
+compression workers, including a baseline without either worker.
