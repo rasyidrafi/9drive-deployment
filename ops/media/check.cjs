@@ -20,14 +20,12 @@ function fail(message) {
 
 function composeJson(args, envFile) {
   let output
-  const env = { ...process.env, ...args.env }
-  for (const key of ['THUMBNAIL_REVALIDATION', 'VITE_THUMBNAIL_REUSE']) {
-    if (!Object.hasOwn(args.env, key)) delete env[key]
-  }
+  // Exercise fixture defaults, not deployment overrides from the caller's shell.
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...args.env }
   try {
     output = execFileSync('docker', [
       'compose', '--project-directory', args.projectDir, '--env-file', envFile,
-      ...args.files.flatMap(file => ['-f', file]),
+      ...args.files.flatMap(file => ['-f', path.join(args.projectDir, file)]),
       'config', '--format', 'json',
     ], {
       env,
@@ -219,9 +217,7 @@ try {
     `TOKEN_ENCRYPTION_KEY=${randomBytes(32).toString('hex')}`,
   ].join('\n') + '\n', { mode: 0o600 })
 
-  const rootCompose = path.join(root, 'docker-compose.yml')
   const appDir = path.join(root, '9drive')
-  const appCompose = path.join(appDir, 'docker-compose.yml')
   const switchCases = [
     { label: 'AI=false defaults', env: { AI_ENABLED: 'false' }, revalidation: 'true', reuse: 'true' },
     { label: 'AI=true defaults', env: { AI_ENABLED: 'true' }, revalidation: 'true', reuse: 'true' },
@@ -229,39 +225,43 @@ try {
     { label: 'server revalidation off', env: { AI_ENABLED: 'false', THUMBNAIL_REVALIDATION: 'false' }, revalidation: 'false', reuse: 'true' },
     { label: 'both off with AI', env: { AI_ENABLED: 'true', VITE_THUMBNAIL_REUSE: 'false', THUMBNAIL_REVALIDATION: 'false' }, revalidation: 'false', reuse: 'false' },
   ]
-  for (const variant of [
-    { label: 'root', projectDir: root, compose: rootCompose },
-    { label: 'standalone', projectDir: appDir, compose: appCompose },
+  const e2eDir = path.join(appDir, 'e2e')
+  for (const [variant, projectDir, files] of [
+    ['root', root, ['docker-compose.yml']],
+    ['standalone', appDir, ['docker-compose.yml']],
+    ['e2e core', e2eDir, ['compose.yaml']],
+    ['e2e AI', e2eDir, ['compose.yaml', 'compose.ai.yaml']],
   ]) {
     for (const testCase of switchCases) {
-      const config = composeJson({
-        label: `${variant.label} ${testCase.label}`,
-        projectDir: variant.projectDir,
-        files: [variant.compose],
-        env: testCase.env,
-      }, envFile)
-      validateConfig(config, `${variant.label} ${testCase.label}`, {
+      const label = `${variant} ${testCase.label}`
+      const config = composeJson({ label, projectDir, files, env: testCase.env }, envFile)
+      validateConfig(config, label, {
         thumbnailSwitches: { revalidation: testCase.revalidation, reuse: testCase.reuse },
       })
+      if (projectDir === e2eDir) continue
+      // An inherited relative build context must still resolve inside the pinned app.
+      const { services } = config
+      for (const name of ['frontend', 'backend', 'media-worker', 'compression-worker', 'rendition-image-worker', 'rendition-video-worker']) {
+        const expected = path.join(appDir, name === 'frontend' ? 'frontend' : 'backend')
+        if (services[name]?.build?.context !== expected) fail(`${label} wrong build context for ${name}`)
+      }
+      for (const kind of ['image', 'video']) {
+        const worker = services[`rendition-${kind}-worker`]
+        checkVolume(worker, 'rendition_outputs', '/var/lib/9drive/renditions', false, label)
+        if (!worker.read_only || worker.ports?.length || worker.build.args.AI_ENABLED !== 'false') {
+          fail(`${label} rendition ${kind} worker must be private, read-only and core-only`)
+        }
+      }
+      if (projectDir === root && services.backend.environment.ALLOW_REGISTRATION !== 'false') {
+        fail('deployment must default to closed registration')
+      }
     }
   }
 
-  const e2eDir = path.join(appDir, 'e2e')
-  const e2eBase = path.join(e2eDir, 'compose.yaml')
-  const e2eAi = path.join(e2eDir, 'compose.ai.yaml')
-  for (const [label, files] of [['e2e core', [e2eBase]], ['e2e AI', [e2eBase, e2eAi]]]) {
-    for (const testCase of switchCases) {
-      const config = composeJson({
-        label: `${label} ${testCase.label}`,
-        projectDir: e2eDir,
-        files,
-        env: testCase.env,
-      }, envFile)
-      validateConfig(config, `${label} ${testCase.label}`, {
-        thumbnailSwitches: { revalidation: testCase.revalidation, reuse: testCase.reuse },
-      })
-    }
-  }
+  const redis = composeJson({ label: 'root Redis', projectDir: root,
+    files: ['docker-compose.yml', 'compose.ai-redis.yml'], env: { AI_ENABLED: 'true' } }, envFile)
+  if (!redis.networks['ai-internal']?.internal || redis.services['ai-redis']?.ports?.length ||
+      redis.services.backend.environment.AI_REDIS_HOST !== 'ai-redis') fail('invalid private Redis overlay')
 
   runSourceChecks()
   runTokenChecks()

@@ -1,268 +1,44 @@
+# The pinned app owns service definitions. Keep deployment-only policy here.
 services:
   mysql:
-    image: mysql:8.4
-    restart: unless-stopped
+    extends: { file: ./9drive/docker-compose.yml, service: mysql }
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-9drive}
-      MYSQL_USER: ${MYSQL_USER:-9drive}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
-    volumes:
-      - mysql_data:/var/lib/mysql
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
 
   backend:
-    build:
-      context: ./9drive/backend
-      args:
-        AI_ENABLED: ${AI_ENABLED:-false}
-    restart: unless-stopped
-    depends_on:
-      mysql:
-        condition: service_healthy
+    extends: { file: ./9drive/docker-compose.yml, service: backend }
     environment:
-      AI_ENABLED: ${AI_ENABLED:-false}
-      VIDEO_FACE_ANALYSIS_ENABLED: ${VIDEO_FACE_ANALYSIS_ENABLED:-false}
+      <<: &required-credentials
+        DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}
+        JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
+        TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in .env}
       AI_CLOUD_CLOCK: ${AI_CLOUD_CLOCK:-internal}
-      AI_REDIS_HOST: ${AI_REDIS_HOST:-}
-      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}
-      APP_PORT: 4000
-      MEDIA_OUTPUT_DIR: /var/lib/9drive/media
-      MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
-      COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
-      # Private derived previews shared with the two single-flight workers.
-      RENDITION_ROOT: /var/lib/9drive/renditions
-      RENDITION_STORYBOARD: ${RENDITION_STORYBOARD:-false}
-      RENDITION_TIERS: ${RENDITION_TIERS:-480,720}
-      S3_DIRECT_PLAYBACK_ENABLED: ${S3_DIRECT_PLAYBACK_ENABLED:-false}
-      S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST: ${S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST:-}
-      S3_DIRECT_PLAYBACK_TTL_SECONDS: ${S3_DIRECT_PLAYBACK_TTL_SECONDS:-300}
-      # Phase 2 HTTP delivery switch; independent of client reuse and AI.
-      THUMBNAIL_REVALIDATION: ${THUMBNAIL_REVALIDATION:-true}
       # Filen requires fixed-length uploads without optional checksum trailers.
       AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
-      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
-      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in .env}
-      ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-3600}
-      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-30}
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-5368709120}
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:4000/connected-accounts/google/callback}
       RECAPTCHA_SECRET_KEY: ${RECAPTCHA_SECRET_KEY:-}
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 30s
-    volumes:
-      - media_outputs:/var/lib/9drive/media
-      - media_secrets:/var/lib/9drive/media-secrets
-      - compression_secrets:/var/lib/9drive/compression-secrets
-      - rendition_outputs:/var/lib/9drive/renditions
-    ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:4000:4000"
 
   media-worker:
-    build:
-      context: ./9drive/backend
-      # The media worker is independent of the optional AI build and always
-      # uses the core image with Sharp/FFmpeg.
-      args:
-        AI_ENABLED: "false"
-    restart: unless-stopped
-    depends_on:
-      backend:
-        condition: service_healthy
-    entrypoint: ["/usr/local/bin/9drive-media-worker-entrypoint"]
-    user: "10001:10001"
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m,mode=1777
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    cpus: 2.0
-    mem_limit: 2g
-    deploy:
-      resources:
-        limits:
-          cpus: "2.0"
-          memory: 2G
-          pids: 128
-    environment:
-      MEDIA_API_URL: http://backend:4000/media-worker/v1
-      MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
-      HOME: /tmp
-      TMPDIR: /tmp
-    volumes:
-      - media_secrets:/var/lib/9drive/media-secrets:ro
+    extends: { file: ./9drive/docker-compose.yml, service: media-worker }
 
   compression-worker:
-    build:
-      context: ./9drive/backend
-      # Compression is independent of the optional AI build and shares the
-      # core image with privilege and temporary-space restrictions.
-      args:
-        AI_ENABLED: "false"
-    restart: unless-stopped
-    depends_on:
-      backend:
-        condition: service_healthy
-    entrypoint: ["/usr/local/bin/9drive-compression-worker-entrypoint"]
-    user: "10001:10001"
-    read_only: true
-    tmpfs:
-      - /tmp:size=2g,uid=10001,gid=10001,mode=0700
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    cpus: 2.0
-    mem_limit: 4g
-    deploy:
-      resources:
-        limits:
-          cpus: "2.0"
-          memory: 4G
-          pids: 128
-    environment:
-      COMPRESSION_API_URL: http://backend:4000/compression-worker/v1
-      COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
-      COMPRESSION_IMAGE_ENABLED: "${COMPRESSION_IMAGE_ENABLED:-true}"
-      COMPRESSION_VIDEO_ENABLED: "${COMPRESSION_VIDEO_ENABLED:-false}"
-      HOME: /tmp
-      TMPDIR: /tmp
-    volumes:
-      - compression_secrets:/var/lib/9drive/compression-secrets:ro
+    extends: { file: ./9drive/docker-compose.yml, service: compression-worker }
 
   rendition-image-worker:
-    build:
-      context: ./9drive/backend
-      # Rendition workers share the core backend image with FFmpeg/ffprobe.
-      args:
-        AI_ENABLED: "false"
-    restart: unless-stopped
-    depends_on:
-      backend:
-        condition: service_healthy
-    entrypoint: ["node", "dist/modules/renditions/worker.js", "image"]
-    read_only: true
-    tmpfs:
-      - /tmp:size=512m,mode=1777
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    cpus: 1.0
-    mem_limit: 1g
-    deploy:
-      resources:
-        limits:
-          cpus: "1.0"
-          memory: 1G
-          pids: 128
-    environment:
-      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}
-      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
-      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in .env}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:4000/connected-accounts/google/callback}
-      AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
-      AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
-      RENDITION_ROOT: /var/lib/9drive/renditions
-      RENDITION_IMAGE_BACKFILL: ${RENDITION_IMAGE_BACKFILL:-false}
-      RENDITION_METRICS: ${RENDITION_METRICS:-false}
-      RENDITION_ACCOUNT_MAX_BYTES: ${RENDITION_ACCOUNT_MAX_BYTES:-0}
-      RENDITION_CACHE_MAX_BYTES: ${RENDITION_CACHE_MAX_BYTES:-21474836480}
-      RENDITION_STORYBOARD: ${RENDITION_STORYBOARD:-false}
-      RENDITION_TIERS: ${RENDITION_TIERS:-480,720}
-      HOME: /tmp
-      TMPDIR: /tmp
-    volumes:
-      - rendition_outputs:/var/lib/9drive/renditions
+    extends: { file: ./9drive/docker-compose.yml, service: rendition-image-worker }
+    environment: *required-credentials
 
   rendition-video-worker:
-    build:
-      context: ./9drive/backend
-      # The video worker shares the core backend image with FFmpeg/ffprobe.
-      args:
-        AI_ENABLED: "false"
-    restart: unless-stopped
-    depends_on:
-      backend:
-        condition: service_healthy
-    entrypoint: ["node", "dist/modules/renditions/worker.js", "video"]
-    read_only: true
-    tmpfs:
-      - /tmp:size=2g,mode=1777
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    cpus: 2.0
-    mem_limit: 4g
-    deploy:
-      resources:
-        limits:
-          cpus: "2.0"
-          memory: 4G
-          pids: 128
-    environment:
-      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}
-      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
-      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in .env}
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:4000/connected-accounts/google/callback}
-      AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
-      AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
-      RENDITION_ROOT: /var/lib/9drive/renditions
-      RENDITION_STORYBOARD: ${RENDITION_STORYBOARD:-false}
-      # Optional NVENC selection with CPU fallback; default is empty/CPU.
-      RENDITION_GPU: ${RENDITION_GPU:-}
-      RENDITION_METRICS: ${RENDITION_METRICS:-false}
-      RENDITION_ACCOUNT_MAX_BYTES: ${RENDITION_ACCOUNT_MAX_BYTES:-0}
-      RENDITION_CACHE_MAX_BYTES: ${RENDITION_CACHE_MAX_BYTES:-21474836480}
-      # Video ladder heights; values must be in 360,480,720,1080.
-      RENDITION_TIERS: ${RENDITION_TIERS:-480,720}
-      HOME: /tmp
-      TMPDIR: /tmp
-    volumes:
-      - rendition_outputs:/var/lib/9drive/renditions
+    extends: { file: ./9drive/docker-compose.yml, service: rendition-video-worker }
+    environment: *required-credentials
 
   frontend:
-    build:
-      context: ./9drive/frontend
-      args:
-        AI_ENABLED: ${AI_ENABLED:-false}
-        VITE_API_URL: ${VITE_API_URL:-http://localhost:4000}
-        VITE_RECAPTCHA_SITE_KEY: ${VITE_RECAPTCHA_SITE_KEY:-}
-        # Baked into the frontend build; independent of AI and server behavior.
-        VITE_THUMBNAIL_REUSE: ${VITE_THUMBNAIL_REUSE:-true}
-    restart: unless-stopped
-    depends_on:
-      backend:
-        condition: service_healthy
-      media-worker:
-        condition: service_started
-      compression-worker:
-        condition: service_started
-      rendition-image-worker:
-        condition: service_started
-      rendition-video-worker:
-        condition: service_started
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-    ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:5173:80"
+    extends: { file: ./9drive/docker-compose.yml, service: frontend }
 
 volumes:
   media_outputs:

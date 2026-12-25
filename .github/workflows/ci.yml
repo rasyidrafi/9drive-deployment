@@ -32,6 +32,8 @@ jobs:
           TOKEN_ENCRYPTION_KEY: isolated-ephemeral-fixture-only-12345
         run: |
           docker compose config -q
+          bash ops/media/check.sh
+          node --test ops/media/edge.test.mjs
           bash -n ops/release/deploy.sh
           python3 ops/release/test_release.py
   e2e:

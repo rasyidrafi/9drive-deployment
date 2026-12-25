@@ -1,6 +1,6 @@
 # 9Drive deployment
 
-This repository pins the [9Drive application](9drive/README.md) as a Git submodule. Run Compose from **this root**, not both checkouts.
+This repository pins the [9Drive application](9drive/README.md) as a Git submodule. Run Compose from **this root**, not both checkouts. Edit shared services in `9drive/docker-compose.yml`; the root Compose files inherit them and override deployment policy.
 
 ## First install
 
