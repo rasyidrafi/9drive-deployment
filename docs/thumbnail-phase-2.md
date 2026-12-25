@@ -1,5 +1,19 @@
 # Phase 2 — cache correctness and speed
 
+## Implementation and verification
+
+Implemented in the working tree and tested on disposable stacks. Not a production rollout. See [browser measurements](thumbnail-client-benchmark.md), [server measurements](thumbnail-server-benchmark.md) and [independent rollback switches](../ops/media/README.md#phase-2-thumbnail-delivery-switches).
+
+- Owner, file, provider, source identity and profile determine the opaque `thumbnailVersion`. Metadata edits do not change it. Albums return the cover ID and version from an owner-scoped query. A stale version returns 409. This depends on provider changes being observed: Drive sync detects checksums, but an out-of-band overwrite of the same S3 key is still not observable.
+- A private strong validator covers the version and actual WebP bytes. Verify the session, owner, active file, derivative integrity and current source before 304. Responses vary by Authorization. Pending, errors and unversioned URLs use no-store. No CDN, Redis binary store or service-worker runtime cache. Chromium E2E verified actual network 200 → 304 across a reload through nginx, with a decoded image after revalidation.
+- The shared cache retains up to 160 entries or 32 MiB estimated RGBA plus Blob bytes, whichever fills first. In-flight requests coalesce. Live consumers pin their leases; transient handles are released separately. Only versioned file thumbnails can be resident. Session changes, trash, deletion, disconnect, replace and cross-tab invalidations clear affected state. Expired or mismatched credentials cannot reuse ready entries. Remote revocations become known on the next authorization check, not through a server push channel.
+- Shared intersection observers promote visible tiles. Directional viewer prefetch runs at lower priority. The adaptive scheduler uses one to three slots and backs off on pressure, with bounded jitter, Retry-After handling and per-attempt timeout. Aggregate counters contain no URLs, identifiers or media. No third-party reporting.
+- A 512 MiB free-space reserve and inode checks protect output writes. Storage outages postpone fenced publication for one minute without spending a render attempt. Repair has a one-minute per-identity cooldown plus a process-local token bucket (burst 20, refill 20/min). Background cleanup preserves restorable outputs. A healthy directory replacing an unmounted volume cannot be identified by `statfs` alone.
+- Validation: 219 backend core + 204 AI and 183 frontend core + 56 AI tests passed, no skips. Core and AI builds and Docker smoke suites passed. Benchmarks separate client reuse from durable-hit delivery; no claim about real-provider generation time or total device memory.
+
+## Original scope
+
+
 - Reproduce and rank slow paths using baseline data. Fix invalidation on metadata-only changes; regenerate missing/corrupt outputs, clean obsolete versions and permanently deleted files. Preserve trash/restore. Keep cleanup scans off response path. Monitor disk usage and define low-space behavior.
 - Share bounded, session-scoped client cache and in-flight requests across views; reference-count URLs, prioritize visible items and back off transient failures. Use owner-scoped versioned validators with authenticated private revalidation where appropriate. Do not put private media in public/CDN or generic service-worker caches. Clear on logout, account switch, access changes and deletion.
 - Gate: warm persisted hits make zero original-provider reads and zero generation calls. Warm in-memory remounts within budget make no duplicate requests. Replacement never shows stale content; no cross-account leakage. Compare cold/warm p50/p95 against baseline, check memory after long scroll, and publish measured improvement before rollout.

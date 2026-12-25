@@ -43,6 +43,48 @@ access, storage-provider credentials, the outputs volume, or the AI build.
 The old `thumbnail_cache` volume and `THUMBNAIL_CACHE_DIR` setting are removed.
 There is no fallback path that renders thumbnails inline in the backend.
 
+## Phase 2 thumbnail delivery switches
+
+Two independent, default-on flags control Phase 2 thumbnail delivery. They are
+separate from each other and from `AI_ENABLED`, and both work with the built-in
+media worker in core or AI builds.
+
+| Layer | Setting | Default | Where it applies |
+| --- | --- | --- | --- |
+| Server delivery | `THUMBNAIL_REVALIDATION` | `true` | Backend runtime environment; read when `backend` starts. |
+| Client reuse | `VITE_THUMBNAIL_REUSE` | `true` | Frontend Vite build argument; baked into the frontend image. |
+
+Set either to `false` to disable that layer without touching the other or the
+media worker:
+
+- `THUMBNAIL_REVALIDATION=false` restores non-revalidating private responses
+  (`Cache-Control: private, no-store`) for thumbnails. Durable WebP outputs in
+  `media_outputs` are retained; recreate the backend service to pick it up
+  (`docker compose up -d --force-recreate backend`). No image rebuild or
+  media-worker change is needed.
+- `VITE_THUMBNAIL_REUSE=false` disables resident client reuse. Concurrent consumers can
+  still share in-flight work. HTTP revalidation remains independently controlled. Rebuild and recreate only the
+  frontend image (`docker compose build frontend && docker compose up -d
+  --force-recreate frontend`); both root and standalone Compose variants and
+  `.env.example` / `.env.docker.example` expose the switch.
+
+On stale displays or privacy failures, disable the affected layer immediately,
+clear session/cache state in the browser, and keep durable server outputs.
+Unversioned thumbnail requests always stay `private, no-store`.
+
+### Proxy and PWA privacy
+
+Private media must never enter a shared CDN, reverse-proxy cache or generic
+service-worker cache. The tracked proxies (`9drive/frontend/nginx.conf` and
+`nginx/9drive.conf.example`) explicitly disable proxy caching and forward
+upstream response headers unchanged. The PWA configuration precaches only
+static application-shell build assets, keeps `runtimeCaching` empty, and
+excludes API and private route prefixes from navigation fallback. Thumbnail
+requests stay authenticated and owner-scoped whether delivered with private
+validators or as `private, no-store`. `ops/media/check.sh` verifies the switch
+wiring, Docker build argument, env examples, proxy cache policy and PWA cache
+configuration alongside the existing worker checks.
+
 ## Operating
 
 Use the normal Compose commands from the deployment root:

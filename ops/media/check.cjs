@@ -20,13 +20,17 @@ function fail(message) {
 
 function composeJson(args, envFile) {
   let output
+  const env = { ...process.env, ...args.env }
+  for (const key of ['THUMBNAIL_REVALIDATION', 'VITE_THUMBNAIL_REUSE']) {
+    if (!Object.hasOwn(args.env, key)) delete env[key]
+  }
   try {
     output = execFileSync('docker', [
       'compose', '--project-directory', args.projectDir, '--env-file', envFile,
       ...args.files.flatMap(file => ['-f', file]),
       'config', '--format', 'json',
     ], {
-      env: { ...process.env, ...args.env },
+      env,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 16 * 1024 * 1024,
@@ -50,7 +54,7 @@ function checkVolume(service, source, target, readOnly, label) {
   }
 }
 
-function validateConfig(config, label, { expectMediaWorker = true } = {}) {
+function validateConfig(config, label, { expectMediaWorker = true, thumbnailSwitches } = {}) {
   const services = config.services ?? {}
   const backend = services.backend
   const worker = services['media-worker']
@@ -97,6 +101,63 @@ function validateConfig(config, label, { expectMediaWorker = true } = {}) {
     if (services.frontend && !services.frontend.depends_on?.['media-worker']) {
       fail(`${label} frontend must start the default media-worker`)
     }
+  }
+  if (thumbnailSwitches) {
+    if (!services.frontend) fail(`${label} is missing frontend`)
+    const revalidation = backend.environment?.THUMBNAIL_REVALIDATION
+    const reuse = services.frontend.build?.args?.VITE_THUMBNAIL_REUSE
+    if (revalidation === undefined) fail(`${label} backend is missing THUMBNAIL_REVALIDATION`)
+    if (reuse === undefined) fail(`${label} frontend build is missing VITE_THUMBNAIL_REUSE`)
+    if (String(revalidation) !== String(thumbnailSwitches.revalidation)) {
+      fail(`${label} THUMBNAIL_REVALIDATION does not match its independent switch`)
+    }
+    if (String(reuse) !== String(thumbnailSwitches.reuse)) {
+      fail(`${label} VITE_THUMBNAIL_REUSE does not match its independent switch`)
+    }
+  }
+}
+
+function runSourceChecks() {
+  const dockerfile = readFileSync(path.join(root, '9drive/frontend/Dockerfile'), 'utf8')
+  if (!/^\s*ARG\s+VITE_THUMBNAIL_REUSE=true\s*$/m.test(dockerfile) ||
+      !/^\s*ENV\s+VITE_THUMBNAIL_REUSE=\$VITE_THUMBNAIL_REUSE\s*$/m.test(dockerfile)) {
+    fail('frontend Dockerfile does not pass VITE_THUMBNAIL_REUSE to the build')
+  }
+
+  for (const rel of ['.env.example', '9drive/.env.docker.example']) {
+    const text = readFileSync(path.join(root, rel), 'utf8')
+    if (!/^VITE_THUMBNAIL_REUSE=true$/m.test(text) || !/^THUMBNAIL_REVALIDATION=true$/m.test(text)) {
+      fail(`${rel} is missing default-on thumbnail switches`)
+    }
+  }
+
+  for (const rel of ['9drive/frontend/nginx.conf', 'nginx/9drive.conf.example']) {
+    const text = readFileSync(path.join(root, rel), 'utf8').replace(/#[^\n]*/g, '')
+    if (/\bproxy_store\b/.test(text) || /\bproxy_cache_path\b/.test(text)) {
+      fail(`${rel} must not configure shared proxy caching`)
+    }
+    const cacheDirectives = [...text.matchAll(/\bproxy_cache(?:_[a-z_]+)?\s+([^;]+);/g)]
+    if (!cacheDirectives.some(match => match[0].startsWith('proxy_cache ') && match[1].trim() === 'off')) {
+      fail(`${rel} must explicitly disable proxy caching`)
+    }
+    if (cacheDirectives.some(match => !(match[0].startsWith('proxy_cache ') && match[1].trim() === 'off'))) {
+      fail(`${rel} enables or configures proxy caching`)
+    }
+  }
+
+  const pwa = readFileSync(path.join(root, '9drive/frontend/vite.config.ts'), 'utf8')
+  if (!/\bruntimeCaching\s*:\s*\[\s*\]/.test(pwa)) {
+    fail('PWA config must keep runtimeCaching empty')
+  }
+  if (/\bruntimeCaching\s*:\s*\[(?!\s*\])/.test(pwa)) {
+    fail('PWA config must not add runtime caching')
+  }
+  const denylistStart = pwa.indexOf('navigateFallbackDenylist')
+  const denylistEnd = denylistStart >= 0 ? pwa.indexOf(']', denylistStart) : -1
+  if (denylistStart < 0 || denylistEnd < 0) fail('PWA config is missing navigateFallbackDenylist')
+  const denylist = pwa.slice(denylistStart, denylistEnd)
+  for (const prefix of ['api', 'files', 'public', 'media-worker']) {
+    if (!denylist.includes(prefix)) fail(`PWA navigation fallback does not exclude ${prefix}`)
   }
 }
 
@@ -145,43 +206,52 @@ try {
   ].join('\n') + '\n', { mode: 0o600 })
 
   const rootCompose = path.join(root, 'docker-compose.yml')
-  for (const mode of ['false', 'true']) {
-    const config = composeJson({
-      label: `root core+AI=${mode}`,
-      projectDir: root,
-      files: [rootCompose],
-      env: { AI_ENABLED: mode },
-    }, envFile)
-    validateConfig(config, `root AI_ENABLED=${mode}`)
-  }
-
   const appDir = path.join(root, '9drive')
   const appCompose = path.join(appDir, 'docker-compose.yml')
-  for (const mode of ['false', 'true']) {
-    const config = composeJson({
-      label: `standalone core+AI=${mode}`,
-      projectDir: appDir,
-      files: [appCompose],
-      env: { AI_ENABLED: mode },
-    }, envFile)
-    validateConfig(config, `standalone AI_ENABLED=${mode}`)
+  const switchCases = [
+    { label: 'AI=false defaults', env: { AI_ENABLED: 'false' }, revalidation: 'true', reuse: 'true' },
+    { label: 'AI=true defaults', env: { AI_ENABLED: 'true' }, revalidation: 'true', reuse: 'true' },
+    { label: 'client reuse off', env: { AI_ENABLED: 'false', VITE_THUMBNAIL_REUSE: 'false' }, revalidation: 'true', reuse: 'false' },
+    { label: 'server revalidation off', env: { AI_ENABLED: 'false', THUMBNAIL_REVALIDATION: 'false' }, revalidation: 'false', reuse: 'true' },
+    { label: 'both off with AI', env: { AI_ENABLED: 'true', VITE_THUMBNAIL_REUSE: 'false', THUMBNAIL_REVALIDATION: 'false' }, revalidation: 'false', reuse: 'false' },
+  ]
+  for (const variant of [
+    { label: 'root', projectDir: root, compose: rootCompose },
+    { label: 'standalone', projectDir: appDir, compose: appCompose },
+  ]) {
+    for (const testCase of switchCases) {
+      const config = composeJson({
+        label: `${variant.label} ${testCase.label}`,
+        projectDir: variant.projectDir,
+        files: [variant.compose],
+        env: testCase.env,
+      }, envFile)
+      validateConfig(config, `${variant.label} ${testCase.label}`, {
+        thumbnailSwitches: { revalidation: testCase.revalidation, reuse: testCase.reuse },
+      })
+    }
   }
 
   const e2eDir = path.join(appDir, 'e2e')
   const e2eBase = path.join(e2eDir, 'compose.yaml')
   const e2eAi = path.join(e2eDir, 'compose.ai.yaml')
   for (const [label, files] of [['e2e core', [e2eBase]], ['e2e AI', [e2eBase, e2eAi]]]) {
-    const config = composeJson({
-      label,
-      projectDir: e2eDir,
-      files,
-      env: {},
-    }, envFile)
-    validateConfig(config, label)
+    for (const testCase of switchCases) {
+      const config = composeJson({
+        label: `${label} ${testCase.label}`,
+        projectDir: e2eDir,
+        files,
+        env: testCase.env,
+      }, envFile)
+      validateConfig(config, `${label} ${testCase.label}`, {
+        thumbnailSwitches: { revalidation: testCase.revalidation, reuse: testCase.reuse },
+      })
+    }
   }
 
+  runSourceChecks()
   runTokenChecks()
-  process.stdout.write('OK: media packaging core/AI, worker limits and token bootstrap\n')
+  process.stdout.write('OK: media packaging core/AI, worker limits, token bootstrap, thumbnail switches and private-media proxy/PWA checks\n')
 } catch (error) {
   if (!process.exitCode) {
     process.stderr.write(`media packaging check error: ${error && error.message ? error.message : 'unknown'}\n`)
