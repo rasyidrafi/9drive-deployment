@@ -2,8 +2,6 @@
 
 Apply the Prisma migrations (`npm run db:migrate:deploy` from `9drive/backend`) before starting the backend. The upload cancellation worker uses the indexed `cancel_requested_at` field.
 
-This guide covers the request-body limits and timeouts at each proxy layer and bucket-side cleanup for incomplete S3-compatible multipart uploads. Keep it aligned with the deployment's `MAX_UPLOAD_BYTES` setting and S3 prefix.
-
 ## Request body ceilings and timeouts
 
 The backend accepts files up to `MAX_UPLOAD_BYTES` (default `5368709120` bytes, or 5 GiB). The multipart form endpoints (`POST /uploads` and `POST /api/v1/uploads`) need additional bytes for multipart boundaries, part headers, and metadata fields. All layers therefore use a request-body ceiling of `MAX_UPLOAD_BYTES + 1 MiB`:
@@ -15,7 +13,7 @@ The backend accepts files up to `MAX_UPLOAD_BYTES` (default `5368709120` bytes, 
 `5G` in nginx is exactly 5120 MiB, which leaves no room for the multipart envelope and can reject a maximum-size form upload. The frontend and host nginx configurations use `5121m` instead:
 
 - `9drive/frontend/nginx.conf` — the frontend container's `/api/` proxy
-- `nginx/9drive.conf` and `nginx/9drive.conf.example` — the host reverse proxy
+- the deployed copy of `nginx/9drive.conf.example` — the host reverse proxy
 
 The backend enforces the same ceiling in `9drive/backend/src/server.ts`. Declared `Content-Length` values are rejected before reading the body; uploads without a declared length (chunked transfer encoding) are counted while streaming, without buffering, and aborted with HTTP 413 and code `UPLOAD_TOO_LARGE` if they exceed the ceiling. This preserves streaming for Busboy multipart uploads and resumable chunk `PUT` requests. The ceiling applies to the whole form request, so if several files are sent in one multipart form request, their combined request body must still fit under the ceiling; use the resumable browser/API flow for larger batches.
 

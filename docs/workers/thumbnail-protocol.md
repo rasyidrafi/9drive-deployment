@@ -1,14 +1,6 @@
-# Media Worker Protocol v1
+# Thumbnail worker protocol v1
 
-This document describes the media-only worker plane for 9Drive thumbnail generation. It is
-separate from the AI worker protocol (`/worker/v1`), AI task grants, taxonomy, consent and
-vector processing. A media worker credential never authorizes AI work, and an AI worker grant
-never authorizes media work.
-
-Media processing is part of core. Compose automatically provisions a private deployment
-credential for the built-in worker. Without a valid deployment secret worker authentication
-fails closed; requests never invoke a second renderer. Never commit a real token, credential, lease or
-other secret to a repository, log, screenshot or status response.
+Core thumbnail jobs use credentials separate from compression and AI. Workers can read original media. Never record credentials or lease tokens.
 
 ## Endpoint and transport
 
@@ -28,19 +20,9 @@ other secret to a repository, log, screenshot or status response.
   `{ "code": "...", "message": "..." }`; branch on the HTTP status and stable `code`, not on
   `message`. A connection may be closed early for oversized uploads or after streaming starts.
 
-## Credentials, enrollment, rotation and revocation
+## Credentials
 
-### Built-in deployment worker
-
-The built-in worker authenticates with the deployment-configured `MEDIA_WORKER_TOKEN`
-(random high-entropy secret supplied through the deployment secret store, never checked into
-source control). Its identity is `builtin` and it is global (the deployment operator's worker
-for all owners). Do not give this credential to external workers or expose it to user-facing
-tools.
-
-Rotate it by updating `MEDIA_WORKER_TOKEN` together on the backend and the built-in worker and
-restarting both; the previous value is rejected immediately afterwards. Treat it as a
-deployment secret with rotation on suspected exposure.
+The `builtin` worker serves all owners. [Provision and rotate its private token](../../ops/media/README.md) on the backend and worker together. Never share it with external clients.
 
 ### External owner-scoped workers
 
@@ -287,33 +269,3 @@ the job.
 
 Malformed or oversized JSON may be rejected by the HTTP body parser as `400 INVALID_REQUEST`
 or `413 INVALID_REQUEST`; keep JSON payloads small and within the documented schemas.
-
-## Minimal client flow
-
-```text
-loop:
-  heartbeat(capacity, exact supported MIME formats) every 15s
-  job = POST /claim {}
-  if job is null: sleep ~2s; continue
-  start lease renewal before expiresAt (image 60s / video 180s)
-  read only needed source ranges with GET /jobs/<id>/input + X-Media-Lease
-  render profile-1 static WebP (<=384px inside, quality 75, <=2 MiB)
-  if lease lost or shutdown: abort reads/decoding, discard output, publish nothing
-  else: PUT /jobs/<id>/result raw image/webp with the same lease
-  on render failure while lease live: POST /jobs/<id>/fail {"code":"..."}
-```
-
-Operational guidance:
-
-- Heartbeat every 15 seconds and keep capacity equal to available render slots. A worker that
-  stops heartbeating becomes ineligible after 45 seconds; offline workers must not block the
-  built-in worker.
-- One job occupies one slot. Do not run concurrent jobs beyond advertised capacity and never
-  reuse a lease across jobs, retries or concurrent uploads.
-- On shutdown or credential revocation, cancel active decoders/reads, discard partial output
-  and stop publishing. Leases not completed are recovered by the scheduler after expiry.
-- Treat all source bytes and thumbnails as private user media. Keep only what is needed for the
-  active job in memory, do not log payloads or credentials, and do not send media to any third
-  party. Only request the job's lease-scoped input and only publish an output for that job.
-- The built-in worker and external workers are independent of AI availability. Do not use AI
-  endpoints or AI credentials to access media jobs.

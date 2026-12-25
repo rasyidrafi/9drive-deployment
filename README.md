@@ -1,0 +1,38 @@
+# 9Drive deployment
+
+This repository pins the [9Drive application](9drive/README.md) as a Git submodule. Run Compose from **this root**, not both checkouts.
+
+## First install
+
+```sh
+git submodule update --init 9drive
+cp .env.example .env
+chmod 600 .env
+# Fill in the four required secrets with separate random hex values.
+docker compose config -q
+docker compose up -d --build
+docker compose ps
+```
+
+Register the first admin at <http://localhost:5173> before exposing the site. Keep ports on loopback behind [HTTPS](nginx/9drive.conf.example). Back up MySQL, secrets and provider data. Never remove volumes during upgrades.
+
+## Operator guides
+
+| Task | Guide |
+| --- | --- |
+| Upgrade an existing stack | [Release, GitHub Actions and rollback](ops/release/README.md) |
+| Configure storage | [Upload limits and cleanup](docs/storage/uploads.md) · [Direct S3 playback](docs/storage/direct-playback.md) |
+| Serve previews | [Playback and verification](docs/media/playback.md) · [Rendition workers and queue](docs/media/renditions.md) |
+| Manage workers | [Thumbnail operations](ops/media/README.md) · [Thumbnail protocol](docs/workers/thumbnail-protocol.md) · [Compression](docs/workers/compression.md) |
+| Enable optional AI | [Build and consent](9drive/docs/core-and-ai.md) · [Local workers](ops/builtins/README.md) |
+
+## Verify changes
+
+```sh
+bash ops/media/check.sh
+node --test ops/media/edge.test.mjs
+bash -n ops/release/deploy.sh
+python3 ops/release/test_release.py
+```
+
+Push application commits before updating the `9drive` pin. Deployment CI builds that exact revision and runs the isolated browser suite.

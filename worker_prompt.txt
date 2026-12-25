@@ -1,3 +1,0 @@
-Read `worker/README.md`, `contracts/worker/v1/PROTOCOL.md`, and `worker/examples/local_tasks.py`. If you are in the `9drive-deployment` repository, these paths are relative to the `9drive/` submodule.
-
-Inspect available hardware, recommend suitable local models for the requested image tasks, implement a compatible plugin dispatching by exact (task, modelId, modelRevision), configure NINE_DRIVE_GRANTS and the worker URL, verify connectivity to the orchestrator, and guide me through secure worker enrollment. Use only explicitly approved grants. Face analysis needs separate consent for storage of biometric vectors. Never expose credentials, previews, or results.
