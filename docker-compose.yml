@@ -30,7 +30,8 @@ services:
       AI_REDIS_HOST: ${AI_REDIS_HOST:-}
       DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}
       APP_PORT: 4000
-      THUMBNAIL_CACHE_DIR: /var/cache/9drive/thumbnails
+      MEDIA_OUTPUT_DIR: /var/lib/9drive/media
+      MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
       # Filen requires fixed-length uploads without optional checksum trailers.
       AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
@@ -52,9 +53,44 @@ services:
       retries: 3
       start_period: 30s
     volumes:
-      - thumbnail_cache:/var/cache/9drive/thumbnails
+      - media_outputs:/var/lib/9drive/media
+      - media_secrets:/var/lib/9drive/media-secrets
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:4000:4000"
+
+  media-worker:
+    build:
+      context: ./9drive/backend
+      # The media worker is independent of the optional AI build and always
+      # uses the core image with Sharp/FFmpeg.
+      args:
+        AI_ENABLED: "false"
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    entrypoint: ["/usr/local/bin/9drive-media-worker-entrypoint"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 2.0
+    mem_limit: 2g
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+          pids: 128
+    environment:
+      MEDIA_API_URL: http://backend:4000/media-worker/v1
+      MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
+      HOME: /tmp
+      TMPDIR: /tmp
+    volumes:
+      - media_secrets:/var/lib/9drive/media-secrets:ro
 
   frontend:
     build:
@@ -65,7 +101,10 @@ services:
         VITE_RECAPTCHA_SITE_KEY: ${VITE_RECAPTCHA_SITE_KEY:-}
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+      media-worker:
+        condition: service_started
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
       interval: 30s
@@ -75,5 +114,6 @@ services:
       - "${BIND_ADDRESS:-127.0.0.1}:5173:80"
 
 volumes:
-  thumbnail_cache:
+  media_outputs:
+  media_secrets:
   mysql_data:

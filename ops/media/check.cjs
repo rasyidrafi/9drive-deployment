@@ -1,0 +1,192 @@
+#!/usr/bin/env node
+'use strict'
+
+// Validate deployment packaging in both core and AI modes without starting
+// containers. Never prints rendered Compose configs or fixture secret values.
+const { execFileSync } = require('node:child_process')
+const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { randomBytes } = require('node:crypto')
+
+const root = path.resolve(__dirname, '..', '..')
+const temp = mkdtempSync(path.join(os.tmpdir(), '9drive-media-check-'))
+
+function fail(message) {
+  process.stderr.write(`media packaging check failed: ${message}\n`)
+  process.exitCode = 1
+  throw new Error(message)
+}
+
+function composeJson(args, envFile) {
+  let output
+  try {
+    output = execFileSync('docker', [
+      'compose', '--project-directory', args.projectDir, '--env-file', envFile,
+      ...args.files.flatMap(file => ['-f', file]),
+      'config', '--format', 'json',
+    ], {
+      env: { ...process.env, ...args.env },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+    })
+  } catch {
+    fail(`${args.label} compose config is invalid`)
+  }
+  try {
+    return JSON.parse(output)
+  } catch {
+    fail(`${args.label} compose config was not JSON`)
+  }
+}
+
+function checkVolume(service, source, target, readOnly, label) {
+  const volumes = service.volumes ?? []
+  const entry = volumes.find(item => typeof item === 'object' && item.source === source && item.target === target)
+  if (!entry) fail(`${label} does not mount ${source} at ${target}`)
+  if (readOnly !== undefined && Boolean(entry.read_only) !== readOnly) {
+    fail(`${label} has wrong read-only mode for ${source}`)
+  }
+}
+
+function validateConfig(config, label, { expectMediaWorker = true } = {}) {
+  const services = config.services ?? {}
+  const backend = services.backend
+  const worker = services['media-worker']
+  if (!backend) fail(`${label} is missing backend`)
+  if (expectMediaWorker) {
+    if (!worker) fail(`${label} is missing default-on media-worker`)
+    if (worker.profiles) fail(`${label} media-worker must not be profile-gated`)
+    if (worker.build?.args?.AI_ENABLED !== 'false' && worker.build?.args?.AI_ENABLED !== false) {
+      fail(`${label} media-worker must build independently of AI`)
+    }
+    if (worker.ports?.length) fail(`${label} media-worker must not publish ports`)
+    if (!worker.depends_on?.backend) fail(`${label} media-worker must wait for backend`)
+    const limits = worker.deploy?.resources?.limits ?? {}
+    const cpus = Number(limits.cpus ?? worker.cpus ?? 0)
+    const memory = limits.memory ?? worker.mem_limit
+    const pids = limits.pids ?? worker.pids_limit
+    if (!(cpus > 0) || !memory || !pids) fail(`${label} media-worker is missing resource limits`)
+    if (worker.user !== '10001:10001') fail(`${label} media-worker must run unprivileged`)
+    if (worker.read_only !== true) fail(`${label} media-worker must use a read-only rootfs`)
+    if (!(worker.cap_drop ?? []).some(value => String(value).toUpperCase() === 'ALL')) {
+      fail(`${label} media-worker must drop all capabilities`)
+    }
+    if (!worker.environment?.MEDIA_API_URL) fail(`${label} media-worker is missing MEDIA_API_URL`)
+    if (worker.environment?.MEDIA_WORKER_TOKEN) fail(`${label} must not inline MEDIA_WORKER_TOKEN`)
+    checkVolume(worker, 'media_secrets', '/var/lib/9drive/media-secrets', true, `${label} media-worker`)
+    if ((worker.volumes ?? []).some(item => (item.source ?? '') === 'media_outputs')) {
+      fail(`${label} media-worker must not mount media_outputs`)
+    }
+    if (worker.volumes?.some(item => typeof item === 'object' && String(item.target).startsWith('/app'))) {
+      fail(`${label} media-worker must not mount app code`)
+    }
+  }
+  if (backend.environment?.MEDIA_WORKER_TOKEN) fail(`${label} must not inline MEDIA_WORKER_TOKEN`)
+  if (backend.environment?.THUMBNAIL_CACHE_DIR) fail(`${label} still sets THUMBNAIL_CACHE_DIR`)
+  if (!backend.environment?.MEDIA_OUTPUT_DIR) fail(`${label} backend is missing MEDIA_OUTPUT_DIR`)
+  if (expectMediaWorker) {
+    if (!backend.environment?.MEDIA_WORKER_TOKEN_FILE) fail(`${label} backend is missing MEDIA_WORKER_TOKEN_FILE`)
+    checkVolume(backend, 'media_secrets', '/var/lib/9drive/media-secrets', false, `${label} backend`)
+    checkVolume(backend, 'media_outputs', '/var/lib/9drive/media', false, `${label} backend`)
+    if ((config.volumes ?? {}).thumbnail_cache) fail(`${label} still defines thumbnail_cache`)
+    if (!config.volumes?.media_secrets || !config.volumes?.media_outputs) {
+      fail(`${label} is missing media volumes`)
+    }
+    if (services.frontend && !services.frontend.depends_on?.['media-worker']) {
+      fail(`${label} frontend must start the default media-worker`)
+    }
+  }
+}
+
+function runTokenChecks() {
+  const helper = path.join(root, '9drive/backend/docker/media-token.cjs')
+  const dir = mkdtempSync(path.join(temp, 'token-'))
+  const tokenFile = path.join(dir, 'nested', 'token')
+  const run = (args, options = {}) => execFileSync(process.execPath, [helper, ...args], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options,
+  })
+  const first = run(['ensure', tokenFile]).trim()
+  if (first) fail('token helper printed the credential')
+  const token = readFileSync(tokenFile, 'utf8').trim()
+  if (!/^[0-9a-f]{64}$/.test(token)) fail('generated media token is not 256-bit hex')
+  const before = token
+  run(['ensure', tokenFile])
+  if (readFileSync(tokenFile, 'utf8').trim() !== before) fail('media token changed on repeat ensure')
+  run(['check', tokenFile])
+  const bad = path.join(dir, 'bad-token')
+  writeFileSync(bad, 'too-short\n')
+  let rejected = false
+  try { run(['check', bad]) } catch { rejected = true }
+  if (!rejected) fail('token helper accepted a weak credential')
+  const entrypoint = path.join(root, '9drive/backend/docker/backend-entrypoint.sh')
+  const env = { ...process.env, MEDIA_WORKER_TOKEN_FILE: tokenFile, MEDIA_TOKEN_HELPER: helper }
+  const seen = execFileSync('sh', [entrypoint, 'sh', '-c', 'printf %s "${MEDIA_WORKER_TOKEN:-}"'], {
+    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  if (seen !== before) fail('backend wrapper did not load MEDIA_WORKER_TOKEN before exec')
+  const workerEntrypoint = path.join(root, '9drive/backend/docker/media-worker-entrypoint.sh')
+  const workerSeen = execFileSync('sh', [workerEntrypoint, 'sh', '-c', 'printf %s "${MEDIA_WORKER_TOKEN:-}"'], {
+    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  if (workerSeen !== before) fail('media worker wrapper did not load MEDIA_WORKER_TOKEN before exec')
+  return true
+}
+
+try {
+  mkdirSync(temp, { recursive: true })
+  const envFile = path.join(temp, 'fixture.env')
+  writeFileSync(envFile, [
+    `MYSQL_ROOT_PASSWORD=${randomBytes(16).toString('hex')}`,
+    `MYSQL_PASSWORD=${randomBytes(16).toString('hex')}`,
+    `JWT_ACCESS_SECRET=${randomBytes(32).toString('hex')}`,
+    `TOKEN_ENCRYPTION_KEY=${randomBytes(32).toString('hex')}`,
+  ].join('\n') + '\n', { mode: 0o600 })
+
+  const rootCompose = path.join(root, 'docker-compose.yml')
+  for (const mode of ['false', 'true']) {
+    const config = composeJson({
+      label: `root core+AI=${mode}`,
+      projectDir: root,
+      files: [rootCompose],
+      env: { AI_ENABLED: mode },
+    }, envFile)
+    validateConfig(config, `root AI_ENABLED=${mode}`)
+  }
+
+  const appDir = path.join(root, '9drive')
+  const appCompose = path.join(appDir, 'docker-compose.yml')
+  for (const mode of ['false', 'true']) {
+    const config = composeJson({
+      label: `standalone core+AI=${mode}`,
+      projectDir: appDir,
+      files: [appCompose],
+      env: { AI_ENABLED: mode },
+    }, envFile)
+    validateConfig(config, `standalone AI_ENABLED=${mode}`)
+  }
+
+  const e2eDir = path.join(appDir, 'e2e')
+  const e2eBase = path.join(e2eDir, 'compose.yaml')
+  const e2eAi = path.join(e2eDir, 'compose.ai.yaml')
+  for (const [label, files] of [['e2e core', [e2eBase]], ['e2e AI', [e2eBase, e2eAi]]]) {
+    const config = composeJson({
+      label,
+      projectDir: e2eDir,
+      files,
+      env: {},
+    }, envFile)
+    validateConfig(config, label)
+  }
+
+  runTokenChecks()
+  process.stdout.write('OK: media packaging core/AI, worker limits and token bootstrap\n')
+} catch (error) {
+  if (!process.exitCode) {
+    process.stderr.write(`media packaging check error: ${error && error.message ? error.message : 'unknown'}\n`)
+    process.exitCode = 1
+  }
+} finally {
+  rmSync(temp, { recursive: true, force: true })
+}

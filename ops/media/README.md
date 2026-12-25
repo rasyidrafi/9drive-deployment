@@ -1,0 +1,114 @@
+# Media thumbnails and built-in worker
+
+> **First media-worker release:** `20270102000000_media` renames the worker registry from `ai_workers` to `workers`. There is no compatibility view. Use a fresh database or a coordinated maintenance cutover with a verified pre-migration backup. Do **not** use automatic image-only rollback across this migration: stop writers and restore the matching database and images together. Normal image-only release automation is for subsequent schema-compatible releases.
+
+Compose starts a **default-on** `media-worker` alongside MySQL, the backend and
+the frontend. It runs the core backend image (never the optional AI build),
+handles `image.thumbnail` and `video.thumbnail`, and uses Sharp plus FFmpeg.
+AI is independent: `AI_ENABLED=false` (core) and `AI_ENABLED=true` both run the
+same media worker, and thumbnails keep working without AI workers, models or
+Redis.
+
+## Provisioning and credentials
+
+No `.env` value or manual step is needed for the built-in media worker. Two
+private persistent volumes are created automatically:
+
+- `media_secrets` — mounted read-write only by `backend` and read-only by
+  `media-worker` at `/var/lib/9drive/media-secrets`.
+- `media_outputs` — mounted read-write only by `backend` at
+  `/var/lib/9drive/media` (`MEDIA_OUTPUT_DIR`). Validated WebP derivatives are
+  durable outputs here, not a disposable cache.
+
+Before Node starts, `backend` runs the credential wrapper
+(`9drive/backend/docker/backend-entrypoint.sh`) and `media-worker` runs
+`9drive/backend/docker/media-worker-entrypoint.sh`. The Node helper
+(`9drive/backend/docker/media-token.cjs`) creates a 256-bit random token
+(64 lowercase hex characters) once, using an atomic hard link so concurrent
+first starts settle on one value. The token is stored at
+`/var/lib/9drive/media-secrets/token` with private permissions (directory
+`0750`, file `0640`, group `10001`). Both wrappers read it into
+`process.env.MEDIA_WORKER_TOKEN` before executing `dist/server.js` or
+`dist/scripts/media-worker.js`. The token is never written to `.env`, image
+layers, Compose output or logs, and persists across container re-creation and
+image upgrades.
+
+`media-worker` is internal-only (no published ports), runs as UID/GID
+`10001:10001`, uses a read-only root filesystem with a bounded `/tmp` tmpfs,
+drops all Linux capabilities, and has separate CPU/memory/PID limits. It only
+receives lease-scoped source ranges and uploads bounded WebP results through
+`MEDIA_API_URL=http://backend:4000/media-worker/v1`. It never receives database
+access, storage-provider credentials, the outputs volume, or the AI build.
+
+The old `thumbnail_cache` volume and `THUMBNAIL_CACHE_DIR` setting are removed.
+There is no fallback path that renders thumbnails inline in the backend.
+
+## Operating
+
+Use the normal Compose commands from the deployment root:
+
+```sh
+docker compose ps
+docker compose logs --tail=100 media-worker
+```
+
+Admin workers, grants, routing policy, backfill, retry and job status are in
+**Settings → Administration → Media Processing / Workers**, or the admin API
+under `/system/media` (external `/api/system/media`). Avoid dumping container
+environment variables or rendered Compose config; they are not needed for
+diagnosis.
+
+The built-in token is shared by the `backend` and `media-worker` services. To
+rotate it on a host with a fresh Compose invocation, stop both services, remove
+only the token file from the private volume without printing it, then start
+the services again so the wrapper bootstraps a new value:
+
+```sh
+docker compose stop media-worker backend
+docker compose run --rm --no-deps --entrypoint sh backend -ec \
+  'rm -f /var/lib/9drive/media-secrets/token'
+docker compose up -d backend media-worker frontend
+```
+
+Changing or rotating the built-in token does not rotate external worker
+credentials. External media workers are enrolled and revoked explicitly by an
+administrator through the admin UI/API (`POST /system/media/workers` returns a
+one-time token; `PATCH /system/media/workers/:id` pauses, resumes or revokes).
+Their credentials are stored hashed in MySQL and are scoped to media task
+grants only. Keep those tokens out of argv, logs and committed files.
+
+## Rollback and data safety
+
+- `media_outputs` is backend-owned durable data. Preserve it when rolling back
+  or recreating containers. Do not delete the volume during a normal app
+  rollback; MySQL's `media_jobs` rows point at its keys. Unreferenced files are
+  reconciled by the backend cleanup loop, not by operators.
+- `media_secrets` must be preserved together with the running stack. Deleting
+  it rotates the built-in token; the backend and media worker must both be
+  recreated to pick up the new value.
+- Schema migrations are additive and run from the backend entrypoint. Roll back
+  app images/config together and keep both volumes; do not run `docker compose
+  down -v` on a real installation.
+- `docker compose config -q` validates the deployment; `ops/media/check.sh`
+  also checks the worker limits, secret wiring, removed cache config and both
+  core/AI configurations.
+
+## External worker protocol summary
+
+External media workers authenticate with `Authorization: Bearer <token>` and
+use lease-scoped requests with `X-Media-Lease`:
+
+| Method | Path under `/media-worker/v1` | Purpose |
+| --- | --- | --- |
+| `POST` | `/heartbeat` | `{capacity, formats}` → `204` |
+| `POST` | `/claim` | Claim one queued lease → `{job}` or `{job:null}` |
+| `POST` | `/jobs/:id/renew` | Renew lease → `{expiresAt}` |
+| `GET` | `/jobs/:id/input` | Lease-scoped source bytes with `Range` support |
+| `PUT` | `/jobs/:id/result` | Bounded WebP result (max 2 MiB) → `204` |
+| `POST` | `/jobs/:id/fail` | `{code}` → `204` |
+
+Leases never appear in URLs. Workers can only access their own leased jobs;
+revocation, expiry and source replacement invalidate further input/result
+calls. External worker examples, expiry, rotation and revocation (including
+owner scoping and explicit per-task approval) are documented alongside the
+protocol and admin UI.

@@ -1,11 +1,16 @@
 # 9Drive production releases
 
-`deploy.sh` releases the backend and frontend from the `9drive` gitlink in a
-clean deployment checkout. It uses this repository’s root `docker-compose.yml`
-against an **existing** Compose project. It will not bootstrap a new stack: it
-requires one healthy MySQL container and one running backend and frontend to
-which it can roll back. The existing and new services must publish the standard
-loopback ports (`127.0.0.1:4000` and `127.0.0.1:5173`).
+> **First media-worker release:** `20270102000000_media` renames the worker registry from `ai_workers` to `workers`. There is no compatibility view. Use a fresh database or a coordinated maintenance cutover with a verified pre-migration backup. Do **not** use automatic image-only rollback across this migration: stop writers and restore the matching database and images together. Normal image-only release automation is for subsequent schema-compatible releases.
+
+`deploy.sh` releases the backend, frontend and built-in media worker from the
+`9drive` gitlink in a clean deployment checkout. It uses this repository’s root
+`docker-compose.yml` against an **existing** Compose project. It will not
+bootstrap a new stack: it requires one healthy MySQL container and one running
+backend and frontend to which it can roll back. The existing and new backend
+and frontend services must publish the standard loopback ports
+(`127.0.0.1:4000` and `127.0.0.1:5173`). A running media worker is rollback-safe
+when present; a pre-media stack without one is upgraded and the candidate
+worker is removed again on rollback.
 
 ## Local operation
 
@@ -36,13 +41,13 @@ cover direct Docker/Compose work; do not manually change containers or prune
 images concurrently with a release. Do not edit the checkout or env file during
 a release. Optionally pass `--expected-sha` to require a specific deployment commit.
 
-The script tags the running image IDs, builds both candidates without replacing
-running containers, then recreates only backend and checks HTTP 200 on `/ready`.
-It recreates frontend only after readiness and checks its HTML app shell over
-loopback. It also checks `/api/ready` through frontend nginx so an HTML fallback cannot pass as a working API. It verifies the running image IDs and the original MySQL container.
+The script tags the running image IDs, builds all candidates without replacing
+running containers, then recreates backend and checks HTTP 200 on `/ready`. It
+recreates the media worker next and frontend only after backend readiness,
+then checks the frontend HTML app shell over loopback. It also checks `/api/ready` through frontend nginx so an HTML fallback cannot pass as a working API. It verifies the running image IDs and the original MySQL container.
 On failure after recreation starts it uses the retained original images for
-any touched app services, verifies them, and exits nonzero even if rollback
-works. An existing pre-`/ready` backend is accepted only if `/ready` is HTTP 404
+any touched app services (removing a newly introduced media worker when the
+baseline had none), verifies them, and exits nonzero even if rollback works. An existing pre-`/ready` backend is accepted only if `/ready` is HTTP 404
 and `/health` is HTTP 200. That exception also applies to its rollback; **a new
 backend must always pass `/ready`**. Ingress and browser behavior are not tested
 by these local probes. Expect brief app downtime during container replacement.
