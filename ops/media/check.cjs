@@ -92,9 +92,13 @@ function validateConfig(config, label, { expectMediaWorker = true, thumbnailSwit
     const compressor = services['compression-worker']
     if (!compressor || compressor.profiles || compressor.ports?.length || compressor.user !== '10001:10001' ||
         !compressor.read_only || !compressor.cap_drop?.includes('ALL') || !compressor.deploy?.resources?.limits?.pids || !compressor.mem_limit ||
-        String(compressor.build?.args?.AI_ENABLED) !== 'false' || !compressor.depends_on?.backend ||
+        !compressor.depends_on?.backend ||
         compressor.environment?.COMPRESSION_VIDEO_ENABLED !== 'false' || compressor.environment?.COMPRESSION_IMAGE_ENABLED !== 'true') {
       fail(`${label} needs an isolated, limited, image-only default compression worker`)
+    }
+    const coreImage = worker.image ?? `${config.name}-media-worker`
+    if (compressor.build || compressor.image !== coreImage || compressor.pull_policy !== 'never') {
+      fail(`${label} compression worker must use the local core image`)
     }
     if (compressor.environment?.COMPRESSION_WORKER_TOKEN || backend.environment?.COMPRESSION_WORKER_TOKEN ||
         compressor.volumes?.some(item => item.source !== 'compression_secrets')) fail(`${label} exposes credentials to compression`)
@@ -241,14 +245,26 @@ try {
       if (projectDir === e2eDir) continue
       // An inherited relative build context must still resolve inside the pinned app.
       const { services } = config
-      for (const name of ['frontend', 'backend', 'media-worker', 'compression-worker', 'rendition-image-worker', 'rendition-video-worker']) {
+      for (const name of ['frontend', 'backend', 'media-worker']) {
         const expected = path.join(appDir, name === 'frontend' ? 'frontend' : 'backend')
         if (services[name]?.build?.context !== expected) fail(`${label} wrong build context for ${name}`)
+      }
+      const sharedImage = `${config.name}-media-worker`
+      for (const name of ['media-worker', 'compression-worker', 'rendition-image-worker', 'rendition-video-worker']) {
+        const worker = services[name]
+        if (worker?.image !== sharedImage || worker.pull_policy !== 'never' || (name !== 'media-worker' && worker.build)) {
+          fail(`${label} ${name} must reuse the single local core worker build`)
+        }
+      }
+      for (const name of ['backend', 'frontend']) {
+        if (services[name].healthcheck.start_interval !== '1s' || !services[name].healthcheck.start_period) {
+          fail(`${label} ${name} must check readiness quickly during startup`)
+        }
       }
       for (const kind of ['image', 'video']) {
         const worker = services[`rendition-${kind}-worker`]
         checkVolume(worker, 'rendition_outputs', '/var/lib/9drive/renditions', false, label)
-        if (!worker.read_only || worker.ports?.length || worker.build.args.AI_ENABLED !== 'false') {
+        if (!worker.read_only || worker.ports?.length) {
           fail(`${label} rendition ${kind} worker must be private, read-only and core-only`)
         }
       }

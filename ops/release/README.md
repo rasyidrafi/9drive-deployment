@@ -6,7 +6,7 @@
 
 `deploy.sh` updates an **existing** Compose project with healthy MySQL and running backend/frontend on `127.0.0.1:4000` and `:5173`. It manages those app services and the media and compression workers, not [rendition workers](../../docs/media/renditions.md).
 
-- Use a dedicated, clean Linux checkout with `git submodule update --init 9drive`. Even ignored files inside the submodule block deployment. Install Bash, Git, GNU coreutils, flock, curl and system Docker Compose. The script uses `/var/run/docker.sock` and an isolated client config; base images must be publicly accessible.
+- Use a dedicated, clean Linux checkout with `git submodule update --init 9drive`. Even ignored files inside the submodule block deployment. Install Bash, Git, GNU coreutils, flock, curl and Docker Engine 25+ and Compose 2.20.2+ with BuildKit. The script uses `/var/run/docker.sock` and an isolated client config; base images must be publicly accessible.
 - Use the existing project name (`docker compose ls`) and a fixed local state directory outside all checkouts. The invoking user must own the directory (0700) and env file (0600 or 0400). Do not change files, run Compose manually or prune images during release.
 - Back up MySQL first. Image rollback **does not restore configuration, data or migrations**. Check that previous images support the new schema and environment. Never publish environment, inspection or rendered Compose output.
 
@@ -18,7 +18,7 @@ ops/release/deploy.sh --project 9drive-deployment \
   --env-file /srv/9drive/config/production.env
 ```
 
-Optionally pin the deployment commit with `--expected-sha`. The script saves image IDs, builds candidates, replaces the backend and checks `/ready` before workers and frontend. It verifies HTML, proxied `/api/ready`, image IDs and the original MySQL container. Expect brief downtime. A failed rollout restores touched images or removes newly introduced workers and exits nonzero even after successful recovery. Verify ingress and browser access separately.
+Optionally pin the deployment commit with `--expected-sha`. The script saves image IDs, builds backend, frontend and one shared core worker image, then checks `/ready` before workers and frontend. A container stays up only if its image ID and Compose configuration hash match. Replacing the backend also refreshes frontend nginx DNS. For targeted manual builds, `media-worker` builds the shared worker image. The script verifies HTML, proxied `/api/ready`, image IDs and the original MySQL container. Expect brief downtime. A failed rollout restores touched images or removes newly introduced workers and exits nonzero even after successful recovery. Verify ingress and browser access separately.
 
 ## Optional GitHub Actions deployment
 

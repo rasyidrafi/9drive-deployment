@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
 """Isolated end-to-end deploy.sh tests; no real Docker, HTTP, or credentials."""
 
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
-import unittest
 
 
 SCRIPT = Path(__file__).with_name('deploy.sh')
@@ -20,14 +15,12 @@ IDS = dict(mysql='0' * 64, backend='1' * 64, frontend='2' * 64, media_worker='3'
 OLD = dict(backend='sha256:' + 'a' * 64, frontend='sha256:' + 'b' * 64,
            media_worker='sha256:' + 'e' * 64, compression_worker='sha256:' + '9' * 64)
 NEW = dict(backend='sha256:' + 'c' * 64, frontend='sha256:' + 'd' * 64,
-           media_worker='sha256:' + 'f' * 64, compression_worker='sha256:' + '8' * 64)
+           media_worker='sha256:' + 'f' * 64, compression_worker='sha256:' + 'f' * 64)
 
 
 def fake_command():
     cmd = Path(sys.argv[0]).name
     args = sys.argv[1:]
-    if cmd == 'sleep':
-        return 0
 
     directory = Path(sys.argv[0]).absolute().parent.parent
     db_file = directory / 'docker.json'
@@ -53,17 +46,24 @@ def fake_command():
                 if case == 'invalid_config':
                     print('synthetic-invalid-config-secret', file=sys.stderr)
                     return 1
+            elif opts[:2] == ['config', '--hash']:
+                assert override.name == 'compare.yml'
+                config_hash = 'f' if case == 'config_change' and opts[2] == 'backend' else 'a'
+                print(opts[2], config_hash * 64)
             elif opts[:3] == ['ps', '--all', '--quiet']:
                 print(db['containers'].get(opts[3].replace('-', '_'), ''))
             elif opts[0] == 'port':
                 assert opts[1:] in (['backend', '4000'], ['frontend', '80'])
                 print('127.0.0.1:' + ('4000' if opts[1] == 'backend' else '5173'))
-            elif opts == ['build', 'backend', 'frontend', 'media-worker', 'compression-worker']:
+            elif opts == ['build', 'backend', 'frontend', 'media-worker']:
                 log(directory, 'build')
                 assert override.name == 'candidate.yml'
                 if case == 'build_failure':
                     return 1
+                assert images['media_worker'] == images['compression_worker']
                 for key, image in NEW.items():
+                    if case in ('unchanged', 'config_change') or (case == 'frontend_only' and key != 'frontend'):
+                        image = db['images'][key]
                     db['tags'][images[key]] = image
             elif opts[0] == 'up':
                 assert len(opts) == 8, opts
@@ -104,7 +104,9 @@ def fake_command():
                 raise AssertionError(opts)
         elif args[:3] == ['inspect', '--type', 'container']:
             service = next(k for k, v in db['containers'].items() if v == args[-1])
-            if service == 'mysql':
+            if 'config-hash' in args[-2]:
+                print('9drive-release/fixture-' + service + ':last', 'a' * 64)
+            elif service == 'mysql':
                 assert '.State.Health.Status' in args[-2]
                 print(db['mysql_health'])
             else:
@@ -158,6 +160,18 @@ def log(directory, message):
         print(message, file=output)
 
 
+# Each simulated CLI invocation starts a new process. Avoid importing the test
+# runner and fixture machinery hundreds of times during one release check.
+if __name__ == '__main__' and Path(sys.argv[0]).name in ('docker', 'curl'):
+    sys.exit(fake_command())
+
+import fcntl
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
 class DeployTests(unittest.TestCase):
     def setUp(self):
         fixture = tempfile.TemporaryDirectory(prefix='9drive-release-test-')
@@ -187,7 +201,8 @@ class DeployTests(unittest.TestCase):
         self.env_file.chmod(0o600)
         bin_dir = self.base / 'bin'
         bin_dir.mkdir()
-        for command in ('docker', 'curl', 'sleep'):
+        (bin_dir / 'sleep').symlink_to('/bin/true')
+        for command in ('docker', 'curl'):
             tool = bin_dir / command
             shutil.copyfile(__file__, tool)
             tool.chmod(0o700)
@@ -203,6 +218,8 @@ class DeployTests(unittest.TestCase):
     def configure(self, case, mysql_health='healthy', with_worker=True, with_compression_worker=True):
         containers = dict(IDS)
         images = dict(OLD)
+        if case in ('unchanged', 'config_change', 'frontend_only'):
+            images['compression_worker'] = images['media_worker']
         if not with_worker:
             containers.pop('media_worker', None)
             images.pop('media_worker', None)
@@ -242,6 +259,25 @@ class DeployTests(unittest.TestCase):
                                         'up candidate media-worker', 'up candidate compression-worker',
                                         'up candidate frontend', 'frontend new', 'ready new'])
         self.assertEqual(list(self.state.iterdir()), [self.state / f'{NAME}.lock'])
+
+    def test_cached_release_still_probes_without_restarting(self):
+        self.configure('unchanged')
+        run = self.invoke()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.ups(), [])
+        self.assertEqual(self.events().count('ready old'), 3)
+
+    def test_frontend_only_build_leaves_api_and_workers_running(self):
+        self.configure('frontend_only')
+        run = self.invoke()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.ups(), ['up candidate frontend'])
+
+    def test_runtime_change_replaces_backend_and_refreshes_nginx_dns(self):
+        self.configure('config_change')
+        run = self.invoke()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.ups(), ['up candidate backend', 'up candidate frontend'])
 
     def test_build_failure_leaves_live_containers_unchanged(self):
         self.configure('build_failure')
@@ -415,6 +451,4 @@ class DeployTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    if Path(sys.argv[0]).name in ('docker', 'curl', 'sleep'):
-        sys.exit(fake_command())
     unittest.main()
