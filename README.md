@@ -25,6 +25,7 @@ Register the first admin at <http://localhost:5173> before exposing the site. Ke
 | Serve previews | [Playback and verification](docs/media/playback.md) · [Rendition workers and queue](docs/media/renditions.md) |
 | Manage workers | [Thumbnail operations](ops/media/README.md) · [Thumbnail protocol](docs/workers/thumbnail-protocol.md) · [Compression](docs/workers/compression.md) |
 | Enable optional AI | [Build and consent](9drive/docs/core-and-ai.md) · [Local workers](ops/builtins/README.md) |
+| Set up private People groups | [Fresh installation and deletion scope](9drive/docs/people.md) · [Private Qdrant overlay](9drive/docs/vector-index.md) · [Required offline model release](9drive/worker/examples/real_models/FACE_MODELS.md) |
 
 ## Verify changes
 
