@@ -10,6 +10,9 @@ services:
 
   backend:
     extends: { file: ./9drive/docker-compose.yml, service: backend }
+    build:
+      additional_contexts:
+        contracts: ./9drive/contracts
     environment:
       <<: &required-credentials
         DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}
@@ -31,6 +34,9 @@ services:
 
   processing-worker:
     extends: { file: ./9drive/docker-compose.yml, service: processing-worker }
+    build:
+      additional_contexts:
+        contracts: ./9drive/contracts
 
   rendition-image-worker:
     extends: { file: ./9drive/docker-compose.yml, service: rendition-image-worker }

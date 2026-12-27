@@ -5,11 +5,11 @@ with lingering, uv, Python 3.12, Docker Compose access to the deployment and a
 trusted loopback backend at `127.0.0.1:4000` (here: an SSH port forward).
 Enable AI in the application build and runtime. Add `AI_CLOUD_CLOCK=external`
 to the deployment `.env` before recreating the backend to use this host's timer.
-The [environment example](../../.env.example) binds SigLIP (768) and the one
-supported face pipeline (512). Use the private Qdrant overlay and fresh storage
-as described in [People](../../9drive/docs/people.md). Never reuse another
-release's face collection. The verified EdgeFace export and trusted release lock
-are mandatory for these six grants; do not proceed with an unverified model.
+Pinned grants must match the approved [profile catalog](../../9drive/contracts/ai/profiles.json)
+exactly. See [People](../../9drive/docs/people.md) for the private Qdrant overlay.
+Never reuse a face collection for a different profile. The verified EdgeFace
+export and trusted release lock are mandatory for the bundled EdgeFace adapter;
+do not proceed with an unverified model.
 
 ```sh
 base=$HOME/.local/share/9drive
@@ -36,20 +36,28 @@ If more than one administrator is active pass `--owner UUID`. One installation
 serves one owner. The installer tests bundled fixtures before registration, then
 rotates worker credentials and restarts the service. Run without `--enable` to
 preserve switches on upgrade (new entries default to paused). Upgrade while the
-queue is idle; interrupted leases are retried under normal queue limits. The
-private credentials file stays under `$base`, outside both repositories.
-Change plugins and revision IDs in `9drive/worker/nine_drive_worker/builtins.py`,
-then reinstall. Installed snapshots do not track checkout edits automatically.
+queue is idle; interrupted leases are retried under normal queue limits. Private
+credential files stay under `$base`, outside both repositories, and are keyed by
+exact grant. The installed snapshot includes the shared profile manifest. To
+change pinned models, review and register the new profile and install its matching
+adapter; do not change an existing revision to point at different artifacts.
+Installed snapshots do not track checkout edits automatically.
+If a local adapter uses a profile supplied via `AI_PROFILES`, pass the same
+approved descriptors to the installer as to the backend. The installer snapshots
+them with the base catalog so the user units do not depend on shell state.
 
 ```sh
-systemctl --user status 9drive-builtins.service 9drive-face.service
+systemctl --user status 9drive-builtins.service '9drive-face-*.service'
 systemctl --user list-timers 9drive-cloud-clock.timer
 journalctl --user -u 9drive-builtins.service -n 30
 ```
 
-The face grant has a dedicated user service with its own credential file, one
-job at a time, two CPU cores of quota, two intra-op threads, one inter-op thread,
-and a 2 GiB memory ceiling. The other five grants share a separate service.
+Each installed Face profile has a dedicated `9drive-face-<profileId>.service`
+with its own credential file, one job at a time, two CPU cores of quota and a
+2 GiB memory ceiling. Non-Face grants share `9drive-builtins.service`.
+Installing one profile does not require installing other approved or historical
+profiles. Disable an unused worker in Settings and stop and disable its specific
+unit to reclaim host resources; this does not delete any results.
 Turning on workers does not create jobs or grant
 library, upload, vector or face processing permissions. Paused grants cannot
 obtain sessions. Allow a short delay for the next heartbeat after resuming.
@@ -65,8 +73,13 @@ Custom endpoints must accept HTTPS System One `/v1/systemone` with Bearer auth,
 `model`, `state`, inline `images` data URLs and `questions`, and return
 `answers` with choice probabilities. Provider errors stop the batch.
 
-Before uninstalling, disable the cloud schedule and local workers in the UI,
-then disable the units with `systemctl --user disable --now 9drive-builtins.service 9drive-face.service 9drive-cloud-clock.timer`.
+Before uninstalling, disable the cloud schedule and local workers in the UI.
+Use `systemctl --user list-unit-files '9drive-face-*.service'` to find the Face
+units, then pass their exact names to `systemctl --user disable --now` along with
+`9drive-builtins.service` and `9drive-cloud-clock.timer` if installed.
 
 
-Installing the Python workers never enables a cloud timer. The normal `internal` clock needs no systemd timer. External-only deployments reject both managed execution paths. Stop and disable the two user services and the timer separately on the host that runs them before the confirmed switch; a Compose release does not manage systemd units.
+Installing the Python workers never enables a cloud timer. The normal `internal`
+clock needs no systemd timer. External-only deployments reject both managed
+execution paths. Stop and disable the user services and timer on the host that
+runs them before switching modes; a Compose release does not manage systemd units.

@@ -24,8 +24,10 @@ Register the first admin at <http://localhost:5173> before exposing the site. Ke
 | Configure storage | [Upload limits and cleanup](docs/storage/uploads.md) · [Direct S3 playback](docs/storage/direct-playback.md) |
 | Serve previews | [Playback and verification](docs/media/playback.md) · [Rendition workers and queue](docs/media/renditions.md) |
 | Manage workers | [Thumbnail operations](ops/media/README.md) · [Thumbnail protocol](docs/workers/thumbnail-protocol.md) · [Compression](docs/workers/compression.md) |
-| Enable optional AI | [Build and consent](9drive/docs/core-and-ai.md) · [Local workers](ops/builtins/README.md) |
+| Enable optional AI | [Build and consent](9drive/docs/core-and-ai.md) · [Local workers](ops/builtins/README.md) · [Profiles and indexing](9drive/docs/vector-index.md) |
 | Set up private People groups | [Fresh installation and deletion scope](9drive/docs/people.md) · [Private Qdrant overlay](9drive/docs/vector-index.md) · [Required offline model release](9drive/worker/examples/real_models/FACE_MODELS.md) |
+
+For a manual inference-worker image build, use `9drive/` as the build context: from this checkout, run `(cd 9drive && docker build -f worker/Dockerfile .)`. Use `worker/Dockerfile.real` for the real-model image after preparing the required artifacts. The AI worker uses [schema 3 on transport v2](9drive/contracts/worker/v2/AI.md).
 
 ## Verify changes
 

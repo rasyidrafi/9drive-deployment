@@ -6,6 +6,7 @@ After=network.target
 WorkingDirectory=%h/.local/share/9drive/@RELEASE@
 ExecStart=%h/.local/share/9drive/runtime/bin/python -B -m nine_drive_worker.builtins serve %h/.local/share/9drive/@CREDENTIALS@
 Environment=OMP_NUM_THREADS=@THREADS@ OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=@THREADS@ BLIS_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false HF_HUB_OFFLINE=1 NO_PROXY=127.0.0.1
+UnsetEnvironment=AI_PROFILES
 Restart=on-failure
 RestartSec=10
 CPUQuota=@CPU@
