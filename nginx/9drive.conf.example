@@ -33,5 +33,10 @@ server {
         client_body_timeout 3600s;
         send_timeout 3600s;
 
+        # Single rendition artifacts; the API enforces per-task limits.
+        location ~ ^/api/worker/v2/processing/jobs/[^/]+/output/[^/]+$ {
+            client_max_body_size 16g;
+            proxy_pass http://127.0.0.1:5173;
+        }
     }
 }
