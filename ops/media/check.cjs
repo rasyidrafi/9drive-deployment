@@ -75,7 +75,7 @@ function validateConfig(config, label, { expectMediaWorker = true, thumbnailSwit
     if (!(worker.cap_drop ?? []).some(value => String(value).toUpperCase() === 'ALL')) {
       fail(`${label} media-worker must drop all capabilities`)
     }
-    if (!worker.environment?.MEDIA_API_URL) fail(`${label} media-worker is missing MEDIA_API_URL`)
+    if (worker.environment?.MEDIA_API_URL !== 'http://backend:4000/worker/v2/media') fail(`${label} media-worker needs the v2 media URL`)
     if (worker.environment?.MEDIA_WORKER_TOKEN) fail(`${label} must not inline MEDIA_WORKER_TOKEN`)
     checkVolume(worker, 'media_secrets', '/var/lib/9drive/media-secrets', true, `${label} media-worker`)
     if ((worker.volumes ?? []).some(item => (item.source ?? '') === 'media_outputs')) {
@@ -104,6 +104,21 @@ function validateConfig(config, label, { expectMediaWorker = true, thumbnailSwit
         compressor.volumes?.some(item => item.source !== 'compression_secrets')) fail(`${label} exposes credentials to compression`)
     checkVolume(backend, 'compression_secrets', '/var/lib/9drive/compression-secrets', false, `${label} backend`)
     checkVolume(compressor, 'compression_secrets', '/var/lib/9drive/compression-secrets', true, `${label} compressor`)
+    if (compressor.environment?.COMPRESSION_API_URL !== 'http://backend:4000/worker/v2/compression') fail(`${label} compressor needs the v2 URL`)
+    const processing = services['processing-worker']
+    if (!processing || processing.profiles || processing.ports?.length || processing.user !== '10001:10001' ||
+        !processing.read_only || !processing.cap_drop?.includes('ALL') || !processing.depends_on?.backend ||
+        !processing.deploy?.resources?.limits?.pids || !processing.mem_limit ||
+        processing.build?.target !== 'processing' ||
+        processing.environment?.WORKER_URL !== 'http://backend:4000/worker/v2/processing' ||
+        !processing.environment?.WORKER_TOKEN_FILE || !backend.environment?.PROCESSING_WORKER_TOKEN_FILE ||
+        processing.environment?.WORKER_TOKEN || backend.environment?.PROCESSING_WORKER_TOKEN ||
+        processing.volumes?.some(item => item.source !== 'processing_secrets')) {
+      fail(`${label} needs an isolated managed v2 processing worker`)
+    }
+    checkVolume(backend, 'processing_secrets', '/var/lib/9drive/processing-secrets', false, `${label} backend`)
+    checkVolume(processing, 'processing_secrets', '/var/lib/9drive/processing-secrets', true, `${label} processing worker`)
+    if (services.frontend && !services.frontend.depends_on?.['processing-worker']) fail(`${label} frontend must start processing-worker`)
     if (!backend.environment?.MEDIA_WORKER_TOKEN_FILE) fail(`${label} backend is missing MEDIA_WORKER_TOKEN_FILE`)
     checkVolume(backend, 'media_secrets', '/var/lib/9drive/media-secrets', false, `${label} backend`)
     checkVolume(backend, 'media_outputs', '/var/lib/9drive/media', false, `${label} backend`)
@@ -169,7 +184,7 @@ function runSourceChecks() {
   const denylistEnd = denylistStart >= 0 ? pwa.indexOf(']', denylistStart) : -1
   if (denylistStart < 0 || denylistEnd < 0) fail('PWA config is missing navigateFallbackDenylist')
   const denylist = pwa.slice(denylistStart, denylistEnd)
-  for (const prefix of ['api', 'files', 'public', 'media-worker']) {
+  for (const prefix of ['api', 'files', 'public', 'worker']) {
     if (!denylist.includes(prefix)) fail(`PWA navigation fallback does not exclude ${prefix}`)
   }
 }

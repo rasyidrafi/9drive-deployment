@@ -1,21 +1,21 @@
-# Thumbnail worker protocol v1
+# Thumbnail worker protocol v2
 
 Core thumbnail jobs use credentials separate from compression and AI. Workers can read original media. Never record credentials or lease tokens.
 
 ## Endpoint and transport
 
-- Base path: `/api/media-worker/v1` via the web proxy or `/media-worker/v1` on the API directly (the built-in worker uses
-  `MEDIA_API_URL=http://backend:4000/media-worker/v1` on the private Compose network).
+- Base path: `/api/worker/v2/media` via the web proxy or `/worker/v2/media` on the API directly (the built-in worker uses
+  `MEDIA_API_URL=http://backend:4000/worker/v2/media` on the private Compose network).
 - Production/public traffic must use HTTPS. Never follow redirects with a bearer credential;
   treat a redirect as an error.
 - Requests use `Authorization: Bearer <credential>` and, for every job request,
-  `X-Media-Lease: <lease>`. Credentials and leases belong only in headers. Never put a token or
+  `X-Worker-Lease: <lease>`. Credentials and leases belong only in headers. Never put a token or
   lease in a URL, query string, fragment, JSON body or log.
 - JSON requests use `Content-Type: application/json`. Result uploads use raw `image/webp`
   bytes with `Content-Type: image/webp`. Do not use `Content-Encoding` (an absent header or
   `identity` is accepted for result uploads).
 - All worker router responses set `Cache-Control: private, no-store`,
-  `X-Content-Type-Options: nosniff` and `Vary: Authorization, X-Media-Lease`; streamed input
+  `X-Content-Type-Options: nosniff` and `Vary: Authorization, X-Worker-Lease`; streamed input
   responses use `Cache-Control: no-store` and retain the same nosniff/Vary headers. Errors use JSON
   `{ "code": "...", "message": "..." }`; branch on the HTTP status and stable `code`, not on
   `message`. A connection may be closed early for oversized uploads or after streaming starts.
@@ -26,7 +26,7 @@ The `builtin` worker serves all owners. [Provision and rotate its private token]
 
 ### External owner-scoped workers
 
-An owner-admin creates an external worker through the admin media settings/API with a name,
+An active owner creates an external worker via `POST /api/me/media/workers` with `trusted: true`, a name,
 explicit task grants (`image.thumbnail` and/or `video.thumbnail`) and a concurrency limit.
 Creation returns the credential **once**. Store it in a secret manager or deployment secret; the
 server stores only its SHA-256 hash. The worker is bound to that owner and only receives that
@@ -34,7 +34,7 @@ owner's jobs for its granted tasks. Creation requires explicit approval because 
 receives source media bytes for those tasks.
 
 A media worker credential must refer to an `active` external worker with a null `managedKey`,
-media-only grants and an active owner-admin. There are no AI grants or implicit model/task
+media-only grants and an active owner. There are no AI grants or implicit model/task
 inheritance. To stop or decommission a worker:
 
 - **Paused** or **revoked** workers are rejected at authentication and rechecked before input,
@@ -56,7 +56,7 @@ process listings, crash reports and error messages.
 | Header | Applies to | Rules |
 | --- | --- | --- |
 | `Authorization` | Every request | Exactly one header: `Bearer <credential>`. One ASCII space after `Bearer` (scheme is case-insensitive). Credential is 1–512 printable ASCII characters with no whitespace. Missing, malformed, duplicated, oversized, revoked or ineligible credentials return `401 MEDIA_AUTH_INVALID` with `WWW-Authenticate: Bearer`. |
-| `X-Media-Lease` | Every `/jobs/:id/*` request | Exactly one header containing the lease returned by `/claim`. 1–512 printable ASCII characters with no whitespace. Never in a URL, query string, body or log. Missing, malformed, duplicated, expired, mismatched or revoked leases return `409 LEASE_STALE` (or `409 MEDIA_LEASE_STALE` during publication). |
+| `X-Worker-Lease` | Every `/jobs/:id/*` request | Exactly one header containing the lease returned by `/claim`. 1–512 printable ASCII characters with no whitespace. Never in a URL, query string, body or log. Missing, malformed, duplicated, expired, mismatched or revoked leases return `409 LEASE_STALE` (or `409 MEDIA_LEASE_STALE` during publication). |
 | `Content-Type` | JSON endpoints | `application/json`. |
 | `Content-Type` | `PUT /jobs/:id/result` | Exactly `image/webp` (no parameters). Any other type returns `415 MEDIA_UNSUPPORTED`. |
 | `Range` | `GET /jobs/:id/input` | Optional single byte range: `bytes=start-end`, `bytes=start-` or `bytes=-suffix`. No multi-ranges or other units. Header length is bounded (128 characters). Recommended `Accept-Encoding: identity`. |
@@ -73,8 +73,8 @@ values. A missing or malformed lease is never treated as "no lease"; all job rou
 | --- | --- | --- |
 | `id` | string | Canonical lowercase UUID of the media job. Echo it in the job path. |
 | `task` | string | `image.thumbnail` or `video.thumbnail`. |
-| `lease` | string | Opaque lease secret for this claim. Send it only in `X-Media-Lease`. |
-| `expiresAt` | string | ISO-8601 UTC lease deadline. Image leases start at 60 seconds; video leases at 180 seconds. |
+| `leaseToken` | string | Opaque lease secret for this claim. Send it only in `X-Worker-Lease`. |
+| `leaseExpiresAt` | string | ISO-8601 UTC lease deadline. Image leases start at 60 seconds; video leases at 180 seconds. |
 | `mimeType` | string | Source media MIME type selected for the job. |
 | `sizeBytes` | string | Decimal byte length of the source (may exceed JavaScript's safe integer range; parse as bigint/decimal). |
 | `profileVersion` | number | Output profile version. Currently only `1` is valid. |
@@ -114,12 +114,15 @@ Request body (strict):
 
 ```json
 {
-  "capacity": 1,
-  "formats": ["image/jpeg", "image/png", "video/mp4"]
+  "protocolVersion": 2,
+  "capabilities": {
+    "concurrency": 1,
+    "formats": ["image/jpeg", "image/png", "video/mp4"]
+  }
 }
 ```
 
-- `capacity`: integer from `1` through `64` (the built-in worker reports `1`). The scheduler
+- `concurrency`: integer from `1` through `64` (the built-in worker reports `1`). The scheduler
   clamps effective capacity with the worker's configured concurrency limit.
 - `formats`: nonempty array of up to 10 unique, exact, lowercase supported MIME strings. The
   complete supported set is:
@@ -142,8 +145,8 @@ Response `200`:
   "job": {
     "id": "<job-uuid>",
     "task": "image.thumbnail",
-    "lease": "<opaque-lease>",
-    "expiresAt": "2026-01-01T00:00:00.000Z",
+    "leaseToken": "<opaque-lease>",
+    "leaseExpiresAt": "2026-01-01T00:00:00.000Z",
     "mimeType": "image/png",
     "sizeBytes": "12345",
     "profileVersion": 1
@@ -159,7 +162,7 @@ scheduler, never reissued with the old lease.
 
 ### `POST /jobs/:id/renew`
 
-Path `id` must be a canonical lowercase UUID. Requires `X-Media-Lease`. Request body: `{}` (or
+Path `id` must be a canonical lowercase UUID. Requires `X-Worker-Lease`. Request body: `{}` (or
 no body).
 
 Response `200`:
@@ -177,7 +180,7 @@ that lease. The worker may claim fresh work later.
 
 ### `GET /jobs/:id/input`
 
-Lease-scoped source read with optional single `Range`. Requires `X-Media-Lease`. The backend
+Lease-scoped source read with optional single `Range`. Requires `X-Worker-Lease`. The backend
 checks authentication, worker/owner/grant status, lease, active source and content version
 before and during streaming. Provider credentials and URLs never reach the worker.
 
@@ -205,7 +208,7 @@ the requested range; this requires no extra client action.
 
 ### `PUT /jobs/:id/result`
 
-Uploads the finished thumbnail as raw binary WebP. Requires `X-Media-Lease` and exactly
+Uploads the finished thumbnail as raw binary WebP. Requires `X-Worker-Lease` and exactly
 `Content-Type: image/webp` with no content encoding (or `identity`).
 
 - Maximum body size: **2,097,152 bytes (2 MiB)**, inclusive. Larger bodies return
@@ -231,7 +234,7 @@ report failure with the stale lease. Never upload a partial or old-profile resul
 
 ### `POST /jobs/:id/fail`
 
-Reports that the leased job could not be rendered. Requires `X-Media-Lease` and strict JSON
+Reports that the leased job could not be rendered. Requires `X-Worker-Lease` and strict JSON
 body `{"code":"<CODE>"}`. `code` must match `^[A-Z][A-Z0-9_]{0,47}$` (uppercase ASCII letters,
 digits and underscores, 1–48 characters). `400 VALIDATION_ERROR` is returned for missing,
 lowercase, overlong or extra fields; no failure state is changed.

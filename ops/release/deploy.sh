@@ -135,7 +135,7 @@ wait_for() {
   return 1
 }
 write_override() {
-  local file=$1 backend=$2 frontend=$3 probe=${4:-} worker=${5:-} compression_worker=${6:-}
+  local file=$1 backend=$2 frontend=$3 probe=${4:-} worker=${5:-} compression_worker=${6:-} processing_worker=${7:-}
   {
     printf 'services:\n  backend:\n    image: %s\n' "$backend"
     if [[ $probe == /health ]]; then
@@ -150,6 +150,9 @@ write_override() {
     fi
     if [[ -n $compression_worker ]]; then
       printf '  compression-worker:\n    image: %s\n' "$compression_worker"
+    fi
+    if [[ -n $processing_worker ]]; then
+      printf '  processing-worker:\n    image: %s\n' "$processing_worker"
     fi
   } > "$file"
 }
@@ -174,7 +177,7 @@ recreate() {
 
 rollback="$work/rollback.yml"
 candidate="$work/candidate.yml"
-armed=0 touched_backend=0 touched_worker=0 touched_compression_worker=0 touched_frontend=0 committed=0
+armed=0 touched_backend=0 touched_worker=0 touched_compression_worker=0 touched_processing_worker=0 touched_frontend=0 committed=0
 cleanup() {
   local result=$? ok=1
   trap - EXIT
@@ -210,6 +213,15 @@ cleanup() {
         ok=0
       fi
     fi
+    if (( touched_processing_worker )); then
+      if [[ -n $old_processing_worker ]]; then
+        if ! recreate "$rollback" processing-worker || [[ $(running_image processing-worker) != "$old_processing_worker" ]]; then
+          ok=0
+        fi
+      elif ! c 3m "$rollback" rm --stop --force processing-worker >/dev/null 2>&1; then
+        ok=0
+      fi
+    fi
     # nginx resolves the backend address at startup. A backend-only rollback
     # can change that address even if frontend was never replaced.
     if (( touched_frontend )) || ! probe 5173 "/api$old_backend_probe"; then
@@ -228,6 +240,11 @@ cleanup() {
     if [[ -n $old_compression_worker ]]; then
       [[ $(running_image compression-worker) == "$old_compression_worker" ]] || ok=0
     elif c 30s "$rollback" ps --all --quiet compression-worker 2>/dev/null | grep -q .; then
+      ok=0
+    fi
+    if [[ -n $old_processing_worker ]]; then
+      [[ $(running_image processing-worker) == "$old_processing_worker" ]] || ok=0
+    elif c 30s "$rollback" ps --all --quiet processing-worker 2>/dev/null | grep -q .; then
       ok=0
     fi
     if (( ! ok )); then
@@ -267,12 +284,15 @@ old_backend_tag="9drive-release-rollback/$project-backend:$tag"
 old_frontend_tag="9drive-release-rollback/$project-frontend:$tag"
 old_worker_tag="9drive-release-rollback/$project-media-worker:$tag"
 old_compression_worker_tag="9drive-release-rollback/$project-compression-worker:$tag"
+old_processing_worker_tag="9drive-release-rollback/$project-processing-worker:$tag"
 new_backend_tag="9drive-release/$project-backend:$tag"
 new_frontend_tag="9drive-release/$project-frontend:$tag"
 new_worker_tag="9drive-release/$project-media-worker:$tag"
+new_processing_worker_tag="9drive-release/$project-processing-worker:$tag"
 old_worker=$(running_image media-worker 2>/dev/null || true)
 old_compression_worker=$(running_image compression-worker 2>/dev/null || true)
-write_override "$candidate" "$new_backend_tag" "$new_frontend_tag" "" "$new_worker_tag" "$new_worker_tag"
+old_processing_worker=$(running_image processing-worker 2>/dev/null || true)
+write_override "$candidate" "$new_backend_tag" "$new_frontend_tag" "" "$new_worker_tag" "$new_worker_tag" "$new_processing_worker_tag"
 d 30s image tag "$old_backend" "$old_backend_tag" >/dev/null 2>&1 &&
   d 30s image tag "$old_frontend" "$old_frontend_tag" >/dev/null 2>&1 || die 'cannot tag original images; no app containers changed'
 if [[ -n $old_worker ]]; then
@@ -283,25 +303,31 @@ if [[ -n $old_compression_worker ]]; then
   d 30s image tag "$old_compression_worker" "$old_compression_worker_tag" >/dev/null 2>&1 ||
     die 'cannot tag original compression worker; no app containers changed'
 fi
-write_override "$rollback" "$old_backend_tag" "$old_frontend_tag" "$old_backend_probe" "${old_worker:+$old_worker_tag}" "${old_compression_worker:+$old_compression_worker_tag}"
+if [[ -n $old_processing_worker ]]; then
+  d 30s image tag "$old_processing_worker" "$old_processing_worker_tag" >/dev/null 2>&1 ||
+    die 'cannot tag original processing worker; no app containers changed'
+fi
+write_override "$rollback" "$old_backend_tag" "$old_frontend_tag" "$old_backend_probe" "${old_worker:+$old_worker_tag}" "${old_compression_worker:+$old_compression_worker_tag}" "${old_processing_worker:+$old_processing_worker_tag}"
 rollback_tags="$old_backend_tag, $old_frontend_tag"
 [[ -z $old_worker ]] || rollback_tags+=", $old_worker_tag"
 [[ -z $old_compression_worker ]] || rollback_tags+=", $old_compression_worker_tag"
+[[ -z $old_processing_worker ]] || rollback_tags+=", $old_processing_worker_tag"
 say "rollback tags: $rollback_tags"
 say "building deployment $head (9drive $pin)"
 build_started=$SECONDS
-c 30m "$candidate" build backend frontend media-worker >/dev/null 2>&1 || die 'app image build failed; no app containers changed'
+c 30m "$candidate" build backend frontend media-worker processing-worker >/dev/null 2>&1 || die 'app image build failed; no app containers changed'
 new_backend=$(d 30s image inspect --format '{{.Id}}' "$new_backend_tag" 2>/dev/null) &&
   new_frontend=$(d 30s image inspect --format '{{.Id}}' "$new_frontend_tag" 2>/dev/null) &&
-  new_worker=$(d 30s image inspect --format '{{.Id}}' "$new_worker_tag" 2>/dev/null) || die 'cannot identify built app images'
-[[ $new_backend =~ ^sha256:[a-f0-9]{64}$ && $new_frontend =~ ^sha256:[a-f0-9]{64}$ && $new_worker =~ ^sha256:[a-f0-9]{64}$ ]] || die 'invalid built image IDs'
+  new_worker=$(d 30s image inspect --format '{{.Id}}' "$new_worker_tag" 2>/dev/null) &&
+  new_processing_worker=$(d 30s image inspect --format '{{.Id}}' "$new_processing_worker_tag" 2>/dev/null) || die 'cannot identify built app images'
+[[ $new_backend =~ ^sha256:[a-f0-9]{64}$ && $new_frontend =~ ^sha256:[a-f0-9]{64}$ && $new_worker =~ ^sha256:[a-f0-9]{64}$ && $new_processing_worker =~ ^sha256:[a-f0-9]{64}$ ]] || die 'invalid built image IDs'
 [[ $(running_image backend) == "$old_backend" && $(running_image frontend) == "$old_frontend" ]] && mysql_healthy ||
   die 'running project changed during build; refusing to replace it'
 
 say "build finished in $((SECONDS - build_started))s; starting rollout"
 rollout_started=$SECONDS
-printf 'deployment=%s\n9drive=%s\nmysql=%s\nbackend=%s\nfrontend=%s\nmedia-worker=%s\ncompression-worker=%s\n' \
-  "$head" "$pin" "$mysql_id" "$old_backend" "$old_frontend" "${old_worker:-}" "${old_compression_worker:-}" > "$work/baseline"
+printf 'deployment=%s\n9drive=%s\nmysql=%s\nbackend=%s\nfrontend=%s\nmedia-worker=%s\ncompression-worker=%s\nprocessing-worker=%s\n' \
+  "$head" "$pin" "$mysql_id" "$old_backend" "$old_frontend" "${old_worker:-}" "${old_compression_worker:-}" "${old_processing_worker:-}" > "$work/baseline"
 ln -sT -- "$work" "$pending" || die 'cannot persist the rollback marker'
 armed=1
 if [[ $old_backend_probe != /ready ]] || ! unchanged backend "$old_backend" "$new_backend"; then
@@ -327,6 +353,13 @@ fi
 [[ $(running_image compression-worker) == "$new_worker" ]] || die 'compression-worker is not running the built image'
 mysql_healthy || die 'MySQL state changed after compression-worker rollout'
 
+if ! unchanged processing-worker "$old_processing_worker" "$new_processing_worker"; then
+  touched_processing_worker=1
+  recreate "$candidate" processing-worker || die 'processing-worker recreate failed'
+fi
+[[ $(running_image processing-worker) == "$new_processing_worker" ]] || die 'processing-worker is not running the built image'
+mysql_healthy || die 'MySQL state changed after processing-worker rollout'
+
 if (( touched_backend )) || ! unchanged frontend "$old_frontend" "$new_frontend"; then
   touched_frontend=1
   recreate "$candidate" frontend || die 'frontend recreate failed'
@@ -334,7 +367,7 @@ fi
 [[ $(running_image frontend) == "$new_frontend" ]] || die 'frontend is not running the built image'
 loopback_port frontend 80 5173 || die 'frontend has unexpected port bindings'
 wait_for 5173 / || die 'frontend smoke failed'
-[[ $(running_image backend) == "$new_backend" && $(running_image frontend) == "$new_frontend" && $(running_image media-worker) == "$new_worker" && $(running_image compression-worker) == "$new_worker" ]] &&
+[[ $(running_image backend) == "$new_backend" && $(running_image frontend) == "$new_frontend" && $(running_image media-worker) == "$new_worker" && $(running_image compression-worker) == "$new_worker" && $(running_image processing-worker) == "$new_processing_worker" ]] &&
   probe 4000 /ready && probe 5173 /api/ready && mysql_healthy || die 'final app image or readiness checks failed'
 committed=1
 say "deployment $head passed; rollout $((SECONDS - rollout_started))s; MySQL was not recreated"

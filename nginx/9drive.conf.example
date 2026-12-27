@@ -32,5 +32,6 @@ server {
         proxy_send_timeout 3600s;
         client_body_timeout 3600s;
         send_timeout 3600s;
+
     }
 }

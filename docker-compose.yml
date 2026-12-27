@@ -29,6 +29,9 @@ services:
   compression-worker:
     extends: { file: ./9drive/docker-compose.yml, service: compression-worker }
 
+  processing-worker:
+    extends: { file: ./9drive/docker-compose.yml, service: processing-worker }
+
   rendition-image-worker:
     extends: { file: ./9drive/docker-compose.yml, service: rendition-image-worker }
     environment: *required-credentials
@@ -44,5 +47,6 @@ volumes:
   media_outputs:
   media_secrets:
   compression_secrets:
+  processing_secrets:
   rendition_outputs:
   mysql_data:

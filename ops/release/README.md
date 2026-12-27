@@ -18,7 +18,9 @@ ops/release/deploy.sh --project 9drive-deployment \
   --env-file /srv/9drive/config/production.env
 ```
 
-Optionally pin the deployment commit with `--expected-sha`. The script saves image IDs, builds backend, frontend and one shared core worker image, then checks `/ready` before workers and frontend. A container stays up only if its image ID and Compose configuration hash match. Replacing the backend also refreshes frontend nginx DNS. For targeted manual builds, `media-worker` builds the shared worker image. The script verifies HTML, proxied `/api/ready`, image IDs and the original MySQL container. Expect brief downtime. A failed rollout restores touched images or removes newly introduced workers and exits nonzero even after successful recovery. Verify ingress and browser access separately.
+Optionally pin the deployment commit with `--expected-sha`. The script saves image IDs, builds backend, frontend, the shared core worker image and the separate processing worker image, then checks `/ready` before workers and frontend. A container stays up only if its image ID and Compose configuration hash match. Replacing the backend also refreshes frontend nginx DNS. For targeted manual builds, `media-worker` builds the shared worker image and `processing-worker` builds its own image. The script verifies HTML, proxied `/api/ready`, image IDs and the original MySQL container. Expect brief downtime. A failed rollout restores touched images or removes newly introduced workers and exits nonzero even after successful recovery. Verify ingress and browser access separately.
+
+The native v2 worker cutover is not compatible with v1-only backend images or worker configuration. Drain leases and stop writers; take a verified database backup and plan a coordinated release of backend, frontend and all workers. Do not rely on image-only rollback across this boundary: the current Compose configuration points workers at v2. Restore a matching deployment configuration, images and database together under the recovery procedure if rollback is required.
 
 ## Optional GitHub Actions deployment
 

@@ -11,11 +11,11 @@ import sys
 SCRIPT = Path(__file__).with_name('deploy.sh')
 NAME = 'fixture'
 IDS = dict(mysql='0' * 64, backend='1' * 64, frontend='2' * 64, media_worker='3' * 64,
-            compression_worker='4' * 64)
+            compression_worker='4' * 64, processing_worker='5' * 64)
 OLD = dict(backend='sha256:' + 'a' * 64, frontend='sha256:' + 'b' * 64,
-           media_worker='sha256:' + 'e' * 64, compression_worker='sha256:' + '9' * 64)
+           media_worker='sha256:' + 'e' * 64, compression_worker='sha256:' + '9' * 64, processing_worker='sha256:' + '8' * 64)
 NEW = dict(backend='sha256:' + 'c' * 64, frontend='sha256:' + 'd' * 64,
-           media_worker='sha256:' + 'f' * 64, compression_worker='sha256:' + 'f' * 64)
+           media_worker='sha256:' + 'f' * 64, compression_worker='sha256:' + 'f' * 64, processing_worker='sha256:' + '7' * 64)
 
 
 def fake_command():
@@ -55,7 +55,7 @@ def fake_command():
             elif opts[0] == 'port':
                 assert opts[1:] in (['backend', '4000'], ['frontend', '80'])
                 print('127.0.0.1:' + ('4000' if opts[1] == 'backend' else '5173'))
-            elif opts == ['build', 'backend', 'frontend', 'media-worker']:
+            elif opts == ['build', 'backend', 'frontend', 'media-worker', 'processing-worker']:
                 log(directory, 'build')
                 assert override.name == 'candidate.yml'
                 if case == 'build_failure':
@@ -88,12 +88,14 @@ def fake_command():
                     return 1
                 if release == 'candidate' and service == 'compression-worker' and case == 'compression_worker_failure':
                     return 1
+                if release == 'candidate' and service == 'processing-worker' and case == 'processing_worker_failure':
+                    return 1
                 if release == 'candidate' and service == 'frontend' and case in (
                     'partial_up_failure', 'worker_rollback_failure', 'compression_worker_rollback_failure'
                 ):
                     return 1  # simulates a daemon failure after replacing a container
             elif opts[0] == 'rm':
-                assert opts[:3] == ['rm', '--stop', '--force'] and opts[3] in ('media-worker', 'compression-worker'), opts
+                assert opts[:3] == ['rm', '--stop', '--force'] and opts[3] in ('media-worker', 'compression-worker', 'processing-worker'), opts
                 service = opts[3]
                 key = service.replace('-', '_')
                 log(directory, f'rm {service}')
@@ -215,7 +217,7 @@ class DeployTests(unittest.TestCase):
         return subprocess.check_output(['git', '-C', str(repo), '-c', 'user.name=Release',
                                         '-c', 'user.email=fixture@example.invalid', *args], env=env, text=True)
 
-    def configure(self, case, mysql_health='healthy', with_worker=True, with_compression_worker=True):
+    def configure(self, case, mysql_health='healthy', with_worker=True, with_compression_worker=True, with_processing_worker=True):
         containers = dict(IDS)
         images = dict(OLD)
         if case in ('unchanged', 'config_change', 'frontend_only'):
@@ -226,6 +228,9 @@ class DeployTests(unittest.TestCase):
         if not with_compression_worker:
             containers.pop('compression_worker', None)
             images.pop('compression_worker', None)
+        if not with_processing_worker:
+            containers.pop('processing_worker', None)
+            images.pop('processing_worker', None)
         (self.base / 'docker.json').write_text(json.dumps(dict(
             case=case, containers=containers, mysql_health=mysql_health, images=images, tags={})))
 
@@ -254,10 +259,10 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.check_images(NEW)
         self.assertEqual(self.events(), ['ready old', 'frontend old', 'tag ' + OLD['backend'], 'tag ' + OLD['frontend'],
-                                        'tag ' + OLD['media_worker'], 'tag ' + OLD['compression_worker'],
+                                        'tag ' + OLD['media_worker'], 'tag ' + OLD['compression_worker'], 'tag ' + OLD['processing_worker'],
                                         'build', 'up candidate backend', 'ready new',
                                         'up candidate media-worker', 'up candidate compression-worker',
-                                        'up candidate frontend', 'frontend new', 'ready new'])
+                                        'up candidate processing-worker', 'up candidate frontend', 'frontend new', 'ready new'])
         self.assertEqual(list(self.state.iterdir()), [self.state / f'{NAME}.lock'])
 
     def test_cached_release_still_probes_without_restarting(self):
@@ -302,9 +307,9 @@ class DeployTests(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn('frontend smoke failed', run.stderr)
         self.assertEqual(self.ups(), ['up candidate backend', 'up candidate media-worker',
-                                      'up candidate compression-worker', 'up candidate frontend',
+                                      'up candidate compression-worker', 'up candidate processing-worker', 'up candidate frontend',
                                       'up rollback backend', 'up rollback media-worker',
-                                      'up rollback compression-worker', 'up rollback frontend'])
+                                      'up rollback compression-worker', 'up rollback processing-worker', 'up rollback frontend'])
         self.check_images(OLD)
 
     def test_proxy_must_serve_readiness_not_spa_fallback(self):
@@ -349,7 +354,7 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.check_images(NEW)
         self.assertEqual(self.ups(), ['up candidate backend', 'up candidate media-worker',
-                                      'up candidate compression-worker', 'up candidate frontend'])
+                                      'up candidate compression-worker', 'up candidate processing-worker', 'up candidate frontend'])
         self.assertIn('tag ' + OLD['media_worker'], self.events())
         self.assertNotIn('tag ' + OLD['compression_worker'], self.events())
 
@@ -363,6 +368,14 @@ class DeployTests(unittest.TestCase):
                                       'up candidate compression-worker', 'up rollback backend',
                                       'up rollback media-worker', 'up rollback compression-worker'])
         self.check_images(OLD)
+
+    def test_new_processing_worker_is_removed_on_failed_rollout(self):
+        self.configure('processing_worker_failure', with_processing_worker=False)
+        run = self.invoke()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('processing-worker recreate failed', run.stderr)
+        self.assertIn('rm processing-worker', self.events())
+        self.check_images({key: value for key, value in OLD.items() if key != 'processing_worker'})
 
     def test_legacy_stack_without_compression_worker_removes_it_on_rollback(self):
         self.configure('compression_worker_failure', with_compression_worker=False)
