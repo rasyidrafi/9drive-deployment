@@ -21,5 +21,5 @@ Backend tests:
 
 ```bash
 cd 9drive/backend
-node --import tsx --test tests/direct-playback.test.ts
+../scripts/safe-check.sh bun run test -- tests/direct-playback.test.ts
 ```

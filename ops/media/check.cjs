@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 'use strict'
 
 // Validate deployment packaging in both core and AI modes without starting

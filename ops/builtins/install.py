@@ -16,7 +16,7 @@ DATA = Path.home() / '.local/share/9drive'
 PY = DATA / 'runtime/bin/python'
 UNIT = '9drive-builtins.service'
 SYSTEM = ['systemctl', '--user']
-BACKEND = ['docker', 'compose', 'exec', '-T', 'backend', 'node']
+BACKEND = ['docker', 'compose', 'exec', '-T', 'backend', 'bun']
 
 
 def output(cmd, cwd=ROOT, data=None):
@@ -126,7 +126,7 @@ def install():
     if not PY.is_file():
         raise SystemExit('Prepare ~/.local/share/9drive/runtime and the model files first.')
     manifest = json.loads(output([PY, '-m', 'nine_drive_worker.builtins', 'manifest'], WORKER))
-    taxonomy = output(BACKEND + ['-p', 'JSON.stringify(require("./dist/modules/ai/taxonomy/seed.js").DEFAULT_TAXONOMY_V1)'])
+    taxonomy = output(BACKEND + ['-p', 'JSON.stringify(require("./src/modules/ai/taxonomy/seed.ts").DEFAULT_TAXONOMY_V1)'])
     subprocess.run([PY, '-m', 'nine_drive_worker.builtins', 'smoke'], cwd=WORKER, input=taxonomy, text=True, check=True)
     credentials = prepare_credentials(manifest)
     payload = dict(enable=args.enable, workers=manifest)
@@ -135,7 +135,7 @@ def install():
     # Run an installed snapshot, never arbitrary edits in the working checkout.
     release = Path(tempfile.mkdtemp(dir=DATA, prefix='workers-'))
     snapshot_worker(release)
-    rows = json.loads(output(BACKEND + ['dist/modules/ai/provision.js'], data=json.dumps(payload)))
+    rows = json.loads(output(BACKEND + ['src/modules/ai/provision.ts'], data=json.dumps(payload)))
     rows = bind_credentials(rows, credentials)
     units = []
     for unit_name, filename, group, face in worker_groups(rows):

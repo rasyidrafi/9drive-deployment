@@ -135,22 +135,38 @@ wait_for() {
   done
   return 1
 }
+rollback_launch_override() {
+  local service=$1 id
+  id=$(container "$service") || return 1
+  # Read only launch settings, not the environment. Quoted Compose values
+  # must escape dollars so shell expressions survive another Compose pass.
+  if [[ $service == backend ]]; then
+    d 30s inspect --type container --format '{{if .Config.Healthcheck}}{{json .Config.Healthcheck.Test}}{{else}}null{{end}}' "$id" 2>/dev/null |
+      python3 -c 'import json,sys; test=json.load(sys.stdin); print("    healthcheck:"); print("      test: " + json.dumps(test).replace("$", "$$") if test else "      disable: true")'
+  else
+    d 30s inspect --type container --format '{{json .Config.Entrypoint}}{{println}}{{json .Config.Cmd}}' "$id" 2>/dev/null |
+      python3 -c 'import json,sys; entry,cmd=map(json.loads,sys.stdin.read().splitlines()); print("    entrypoint: " + json.dumps(entry).replace("$", "$$")); print("    command: " + json.dumps(cmd).replace("$", "$$"))'
+  fi
+}
 write_override() {
   local file=$1 backend=$2 frontend=$3 probe=${4:-} worker=${5:-} compression_worker=${6:-} processing_worker=${7:-} worker_mode=${8:-} image_coordinator=${9:-${5:-$2}} video_coordinator=${10:-${5:-$2}}
   {
     printf 'services:\n  backend:\n    image: %s\n' "$backend"
     [[ -z $worker_mode ]] || printf '    environment:\n      WORKER_MODE: %s\n' "$worker_mode"
-    if [[ $probe == /health ]]; then
-      # The current root Compose uses a /ready healthcheck, which the first
-      # upgrade's older backend cannot pass even when restored successfully.
-      printf '%s\n' '    healthcheck:' \
-        "      test: [\"CMD\", \"node\", \"-e\", \"fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"]"
+    if [[ -n $probe ]]; then
+      rollback_launch_override backend || return 1
     fi
     printf '  frontend:\n    image: %s\n' "$frontend"
     printf '  rendition-image-worker:\n    image: %s\n' "$image_coordinator"
     [[ -z $worker_mode ]] || printf '    environment:\n      WORKER_MODE: %s\n' "$worker_mode"
+    if [[ -n $probe && $image_coordinator != "${worker:-$backend}" ]]; then
+      rollback_launch_override rendition-image-worker || return 1
+    fi
     printf '  rendition-video-worker:\n    image: %s\n' "$video_coordinator"
     [[ -z $worker_mode ]] || printf '    environment:\n      WORKER_MODE: %s\n' "$worker_mode"
+    if [[ -n $probe && $video_coordinator != "${worker:-$backend}" ]]; then
+      rollback_launch_override rendition-video-worker || return 1
+    fi
     if [[ -n $worker ]]; then
       printf '  media-worker:\n    image: %s\n' "$worker"
     fi
@@ -159,6 +175,9 @@ write_override() {
     fi
     if [[ -n $processing_worker ]]; then
       printf '  processing-worker:\n    image: %s\n' "$processing_worker"
+      if [[ -n $probe ]]; then
+        rollback_launch_override processing-worker || return 1
+      fi
     fi
   } > "$file"
 }
@@ -349,7 +368,8 @@ for coordinator in image video; do
     d 30s image tag "${!old_var}" "${!tag_var}" >/dev/null 2>&1 || die 'cannot tag original coordinator image'
   fi
 done
-write_override "$rollback" "$old_backend_tag" "$old_frontend_tag" "$old_backend_probe" "${old_worker:+$old_worker_tag}" "${old_compression_worker:+$old_compression_worker_tag}" "${old_processing_worker:+$old_processing_worker_tag}" "$old_worker_mode" "${old_image_coordinator:+$old_image_coordinator_tag}" "${old_video_coordinator:+$old_video_coordinator_tag}"
+write_override "$rollback" "$old_backend_tag" "$old_frontend_tag" "$old_backend_probe" "${old_worker:+$old_worker_tag}" "${old_compression_worker:+$old_compression_worker_tag}" "${old_processing_worker:+$old_processing_worker_tag}" "$old_worker_mode" "${old_image_coordinator:+$old_image_coordinator_tag}" "${old_video_coordinator:+$old_video_coordinator_tag}" ||
+  die 'cannot preserve original launch settings; no app containers changed'
 rollback_tags="$old_backend_tag, $old_frontend_tag"
 [[ -z $old_worker ]] || rollback_tags+=", $old_worker_tag"
 [[ -z $old_compression_worker ]] || rollback_tags+=", $old_compression_worker_tag"

@@ -12,6 +12,6 @@ Deploy [edge.mjs](../../ops/media/edge.mjs) on both `/api/files/preview/*` and `
 
 ## Verify
 
-From the deployment root, run `node --test ops/media/edge.test.mjs` and `./9drive/e2e/media-run.sh`. The latter builds disposable Docker services and tests private and shared previews, byte ranges, seeking, HLS, renewal, revocation and expiry in Chromium against emulated S3.
+From the deployment root, run `bun test ops/media/edge.test.mjs` with Bun 1.5.0 and `./9drive/e2e/media-run.sh`. The latter builds disposable Docker services and tests private and shared previews, byte ranges, seeking, HLS, renewal, revocation and expiry in Chromium against emulated S3.
 
 Separately verify the deployed proxy and Google Drive, native mobile playback, slow connections and long sessions. Use [viewer diagnostics](../../9drive/docs/media-metrics.md) and `RENDITION_METRICS=true` for aggregate timings.

@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { afterEach, test } from 'bun:test'
 import worker from './edge.mjs'
 
-test('a warm edge checks access every time and never publishes internal keys', async t => {
+const originalFetch = globalThis.fetch
+const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches')
+afterEach(() => {
+  globalThis.fetch = originalFetch
+  if (originalCaches) Object.defineProperty(globalThis, 'caches', originalCaches)
+  else delete globalThis.caches
+})
+
+test('a warm edge checks access every time and never publishes internal keys', async () => {
   const entries = new Map()
   const ctx = { waitUntil: p => pending.push(p) }
   const pending = []
@@ -10,15 +18,14 @@ test('a warm edge checks access every time and never publishes internal keys', a
     match: async key => entries.get(key.url)?.clone(),
     put: async (key, value) => entries.set(key.url, value),
   } }
-  t.after(() => { delete globalThis.caches })
   let active = true, bodies = 0, checks = 0
-  t.mock.method(globalThis, 'fetch', async (_, init) => {
+  globalThis.fetch = async (_, init) => {
     const head = init?.method === 'HEAD'
     if (head) checks++
     else bodies++
     return new Response(head ? null : 'segment', { status: active ? 200 : 404,
       headers: { 'X-Rendition-Version': 'a'.repeat(64), 'Cache-Control': 'private, no-store' } })
-  })
+  }
   const get = url => worker.fetch(new Request(url), {}, ctx)
   const asset = 'https://drive.example/api/files/preview/opaque/hls/480p/0001.m4s'
   assert.equal(await (await get(asset)).text(), 'segment')

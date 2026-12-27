@@ -33,7 +33,7 @@ For a manual inference-worker image build, use `9drive/` as the build context: f
 
 ```sh
 bash ops/media/check.sh
-node --test ops/media/edge.test.mjs
+bun test ops/media/edge.test.mjs
 bash -n ops/release/deploy.sh
 python3 ops/release/test_release.py
 ```

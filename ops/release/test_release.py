@@ -86,6 +86,10 @@ def fake_command():
                         assert f"WORKER_MODE: {db['old_mode']}" in override.read_text()
                 if release == 'rollback' and service == 'backend' and case == 'legacy_ready_failure':
                     assert '/health' in override.read_text()
+                if release == 'rollback' and service == 'processing-worker':
+                    assert 'old-processing-worker $$WORKER_TASKS' in override.read_text()
+                if release == 'rollback' and service.startswith('rendition-'):
+                    assert f'old-{service}' in override.read_text()
                 if release == 'rollback' and service == 'backend' and case == 'rollback_failure':
                     return 1
                 if release == 'rollback' and service == 'media-worker' and case == 'worker_rollback_failure':
@@ -119,6 +123,12 @@ def fake_command():
             service = next(k for k, v in db['containers'].items() if v == args[-1])
             if args[-2] == '{{json .Config.Env}}':
                 print(json.dumps(['WORKER_MODE=' + db['running_mode']]))
+            elif '.Config.Healthcheck.Test' in args[-2]:
+                print(json.dumps(['CMD-SHELL', 'old-healthcheck /health' if case == 'legacy_ready_failure' else 'old-healthcheck /ready']))
+            elif args[-2] == '{{json .Config.Entrypoint}}{{println}}{{json .Config.Cmd}}':
+                print(json.dumps(['/bin/sh', '-c']))
+                command = 'old-' + service.replace('_', '-')
+                print(json.dumps([command + (' $WORKER_TASKS' if service == 'processing_worker' else '')]))
             elif 'config-hash' in args[-2]:
                 print('9drive-release/fixture-' + service + ':last', 'a' * 64)
             elif service == 'mysql':

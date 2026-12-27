@@ -1,3 +1,3 @@
 #!/bin/sh
 set -eu
-exec node "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/check.cjs" "$@"
+exec bun "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/check.cjs" "$@"

@@ -1,5 +1,4 @@
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,8 +6,8 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../../../../9drive/frontend/', import.meta.url))
 const src = join(root, 'src')
 const input = resolve(process.argv[2] ?? fileURLToPath(new URL('../assets/starter.tsx', import.meta.url)))
-const require = createRequire(join(root, 'package.json'))
-const { build } = await import(require.resolve('vite'))
+const { build } = await import(Bun.resolveSync('vite', root))
+const { default: postcss } = await import(Bun.resolveSync('postcss', root))
 const entry = join(src, 'folio-preview-entry.tsx')
 const screen = join(src, 'folio-preview-screen.tsx')
 const style = join(src, 'style.css')
@@ -51,7 +50,7 @@ const { output } = await build({
 const js = output.find(item => item.type === 'chunk').code
 // T3 auto-sizes the frame. Freeze viewport-relative heights against an 800px
 // reference, even for inactive utilities, without rewriting selectors or data URLs.
-const sheet = require('postcss').parse(output.find(item => item.fileName.endsWith('.css')).source)
+const sheet = postcss.parse(output.find(item => item.fileName.endsWith('.css')).source)
 sheet.walkDecls(decl => {
   if (!decl.value.includes('url(')) {
     decl.value = decl.value.replace(/(\d*\.?\d+)[dls]?vh\b/g, (_, n) => `${Number(n) * 8}px`)
