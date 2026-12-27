@@ -52,6 +52,17 @@ function checkVolume(service, source, target, readOnly, label) {
   }
 }
 
+function checkWorkerMounts(worker, family, label) {
+  const mounts = worker.volumes ?? []
+  const scratch = '/var/lib/9drive/scratch'
+  const temporary = worker.environment?.TMPDIR === '/tmp' && worker.tmpfs?.some(item => item.startsWith('/tmp:'))
+  if (mounts.length !== (temporary ? 1 : 2) || mounts.some(item => item.type !== 'volume')) {
+    fail(`${label} unexpected ${family} worker mounts`)
+  }
+  checkVolume(worker, `${family}_secrets`, `/var/lib/9drive/${family}-secrets`, true, label)
+  if (!temporary) checkVolume(worker, `${family}_scratch`, scratch, false, label)
+}
+
 function validateConfig(config, label, { expectMediaWorker = true, thumbnailSwitches } = {}) {
   const services = config.services ?? {}
   const backend = services.backend
@@ -100,10 +111,9 @@ function validateConfig(config, label, { expectMediaWorker = true, thumbnailSwit
     if (compressor.build || compressor.image !== coreImage || compressor.pull_policy !== 'never') {
       fail(`${label} compression worker must use the local core image`)
     }
-    if (compressor.environment?.COMPRESSION_WORKER_TOKEN || backend.environment?.COMPRESSION_WORKER_TOKEN ||
-        compressor.volumes?.some(item => item.source !== 'compression_secrets')) fail(`${label} exposes credentials to compression`)
+    if (compressor.environment?.COMPRESSION_WORKER_TOKEN || backend.environment?.COMPRESSION_WORKER_TOKEN) fail(`${label} exposes credentials to compression`)
     checkVolume(backend, 'compression_secrets', '/var/lib/9drive/compression-secrets', false, `${label} backend`)
-    checkVolume(compressor, 'compression_secrets', '/var/lib/9drive/compression-secrets', true, `${label} compressor`)
+    checkWorkerMounts(compressor, 'compression', label)
     if (compressor.environment?.COMPRESSION_API_URL !== 'http://backend:4000/worker/v2/compression') fail(`${label} compressor needs the v2 URL`)
     const processing = services['processing-worker']
     if (!processing || processing.profiles || processing.ports?.length || processing.user !== '10001:10001' ||
@@ -112,12 +122,11 @@ function validateConfig(config, label, { expectMediaWorker = true, thumbnailSwit
         processing.build?.target !== 'processing' ||
         processing.environment?.WORKER_URL !== 'http://backend:4000/worker/v2/processing' ||
         !processing.environment?.WORKER_TOKEN_FILE || !backend.environment?.PROCESSING_WORKER_TOKEN_FILE ||
-        processing.environment?.WORKER_TOKEN || backend.environment?.PROCESSING_WORKER_TOKEN ||
-        processing.volumes?.some(item => item.source !== 'processing_secrets')) {
+        processing.environment?.WORKER_TOKEN || backend.environment?.PROCESSING_WORKER_TOKEN) {
       fail(`${label} needs an isolated managed v2 processing worker`)
     }
     checkVolume(backend, 'processing_secrets', '/var/lib/9drive/processing-secrets', false, `${label} backend`)
-    checkVolume(processing, 'processing_secrets', '/var/lib/9drive/processing-secrets', true, `${label} processing worker`)
+    checkWorkerMounts(processing, 'processing', label)
     if (services.frontend && !services.frontend.depends_on?.['processing-worker']) fail(`${label} frontend must start processing-worker`)
     if (!backend.environment?.MEDIA_WORKER_TOKEN_FILE) fail(`${label} backend is missing MEDIA_WORKER_TOKEN_FILE`)
     checkVolume(backend, 'media_secrets', '/var/lib/9drive/media-secrets', false, `${label} backend`)
