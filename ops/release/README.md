@@ -4,9 +4,9 @@
 
 ## Prerequisites
 
-`deploy.sh` updates an **existing** Compose project with healthy MySQL and running backend/frontend on `127.0.0.1:4000` and `:5173`. It manages those app services and the media and compression workers, not [rendition workers](../../docs/media/renditions.md).
+`deploy.sh` updates an **existing** Compose project with healthy MySQL and running backend/frontend on `127.0.0.1:4000` and `:5173`. It manages those app services, the three local executors, and both [rendition coordinators](../../docs/media/renditions.md).
 
-- Use a dedicated, clean Linux checkout with `git submodule update --init 9drive`. Even ignored files inside the submodule block deployment. Install Bash, Git, GNU coreutils, flock, curl and Docker Engine 25+ and Compose 2.20.2+ with BuildKit. The script uses `/var/run/docker.sock` and an isolated client config; base images must be publicly accessible.
+- Use a dedicated, clean Linux checkout with `git submodule update --init 9drive`. Even ignored files inside the submodule block deployment. Install Python 3, Bash, Git, GNU coreutils, flock, curl, Python 3 and Docker Engine 25+ and Compose 2.20.2+ with BuildKit. The script uses `/var/run/docker.sock` and an isolated client config; base images must be publicly accessible.
 - Use the existing project name (`docker compose ls`) and a fixed local state directory outside all checkouts. The invoking user must own the directory (0700) and env file (0600 or 0400). Do not change files, run Compose manually or prune images during release.
 - Back up MySQL first. Image rollback **does not restore configuration, data or migrations**. Check that previous images support the new schema and environment. Never publish environment, inspection or rendered Compose output.
 
@@ -18,7 +18,9 @@ ops/release/deploy.sh --project 9drive-deployment \
   --env-file /srv/9drive/config/production.env
 ```
 
-Optionally pin the deployment commit with `--expected-sha`. The script saves image IDs, builds backend, frontend, the shared core worker image and the separate processing worker image, then checks `/ready` before workers and frontend. A container stays up only if its image ID and Compose configuration hash match. Replacing the backend also refreshes frontend nginx DNS. For targeted manual builds, `media-worker` builds the shared worker image and `processing-worker` builds its own image. The script verifies HTML, proxied `/api/ready`, image IDs and the original MySQL container. Expect brief downtime. A failed rollout restores touched images or removes newly introduced workers and exits nonzero even after successful recovery. Verify ingress and browser access separately.
+Optionally pin the deployment commit with `--expected-sha`. The script saves image IDs, builds backend, frontend, the shared core worker image and, for local execution, the separate processing worker image, then checks `/ready` before workers and frontend. A container stays up only if its image ID and Compose configuration hash match. Replacing the backend also refreshes frontend nginx DNS. For targeted manual builds, `media-worker` builds the shared worker image and `processing-worker` builds its own image. The script verifies HTML, proxied `/api/ready`, image IDs and the original MySQL container. Expect brief downtime. A failed rollout restores touched images or removes newly introduced workers and exits nonzero even after successful recovery. Verify ingress and browser access separately.
+
+The resolved Compose backend `WORKER_MODE` selects `hybrid` (default), `builtin-only`, or `external-only`. The first two run the three local executors; external-only removes them while retaining both rendition coordinators. Before transitioning to external-only, the operator must verify external workers are online, authorized, capable and routed for every required task, including preview and downstream dependencies; verify end-to-end artifacts and separately disable unwanted managed cloud processing. A successful backend `/ready` alone is not this confirmation. Only after those checks, explicitly pass `--confirm-external-ready` to the release command. Automated releases without that flag refuse the transition; perform the confirmed transition manually. A failed release restores the prior backend worker mode and prior executor and coordinator images/presence; other configuration and database changes are not reverted.
 
 The native v2 worker cutover is not compatible with v1-only backend images or worker configuration. Drain leases and stop writers; take a verified database backup and plan a coordinated release of backend, frontend and all workers. Do not rely on image-only rollback across this boundary: the current Compose configuration points workers at v2. Restore a matching deployment configuration, images and database together under the recovery procedure if rollback is required.
 
@@ -55,7 +57,8 @@ docker --host unix:///var/run/docker.sock compose --project-name "$project" --en
 
 Use a local Docker CLI context and no inherited Compose/app overrides for
 operator recovery, just as the script does. Verify backend `/ready` (or `/health`
-for a confirmed legacy backend); restore `media-worker` and `compression-worker`
+for a confirmed legacy backend); restore `media-worker`, `compression-worker`,
+`processing-worker`, `rendition-image-worker` and `rendition-video-worker`
 when they were present in the baseline (or remove them when they were not), and
 repeat for `frontend` if needed and verify its app shell. Confirm the original
 MySQL container is still healthy and all restored services use the expected

@@ -23,6 +23,8 @@ for m in detection florence siglip face; do "$py" "scripts/download_$m.py" || ex
 # and edgeface_s_gamma_05.onnx in "$base/models/face/" beside YuNet.
 cd ../..
 python3 ops/builtins/install.py --enable
+# Only when AI_CLOUD_CLOCK=external, independently of model provisioning:
+python3 ops/builtins/install.py --cloud-clock-only
 ```
 
 Follow the [model release gate](../../9drive/worker/examples/real_models/FACE_MODELS.md)
@@ -65,3 +67,6 @@ Custom endpoints must accept HTTPS System One `/v1/systemone` with Bearer auth,
 
 Before uninstalling, disable the cloud schedule and local workers in the UI,
 then disable the units with `systemctl --user disable --now 9drive-builtins.service 9drive-face.service 9drive-cloud-clock.timer`.
+
+
+Installing the Python workers never enables a cloud timer. The normal `internal` clock needs no systemd timer. External-only deployments reject both managed execution paths. Stop and disable the two user services and the timer separately on the host that runs them before the confirmed switch; a Compose release does not manage systemd units.

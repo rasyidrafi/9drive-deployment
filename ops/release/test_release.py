@@ -11,11 +11,13 @@ import sys
 SCRIPT = Path(__file__).with_name('deploy.sh')
 NAME = 'fixture'
 IDS = dict(mysql='0' * 64, backend='1' * 64, frontend='2' * 64, media_worker='3' * 64,
-            compression_worker='4' * 64, processing_worker='5' * 64)
+            compression_worker='4' * 64, processing_worker='5' * 64, rendition_image_worker='6' * 64, rendition_video_worker='7' * 64)
 OLD = dict(backend='sha256:' + 'a' * 64, frontend='sha256:' + 'b' * 64,
            media_worker='sha256:' + 'e' * 64, compression_worker='sha256:' + '9' * 64, processing_worker='sha256:' + '8' * 64)
 NEW = dict(backend='sha256:' + 'c' * 64, frontend='sha256:' + 'd' * 64,
            media_worker='sha256:' + 'f' * 64, compression_worker='sha256:' + 'f' * 64, processing_worker='sha256:' + '7' * 64)
+OLD.update(rendition_image_worker=OLD['media_worker'], rendition_video_worker=OLD['media_worker'])
+NEW.update(rendition_image_worker=NEW['media_worker'], rendition_video_worker=NEW['media_worker'])
 
 
 def fake_command():
@@ -46,6 +48,8 @@ def fake_command():
                 if case == 'invalid_config':
                     print('synthetic-invalid-config-secret', file=sys.stderr)
                     return 1
+            elif opts == ['config', '--format', 'json']:
+                print(json.dumps({'services': {'backend': {'environment': {'WORKER_MODE': db['mode']}}}}))
             elif opts[:2] == ['config', '--hash']:
                 assert override.name == 'compare.yml'
                 config_hash = 'f' if case == 'config_change' and opts[2] == 'backend' else 'a'
@@ -55,13 +59,16 @@ def fake_command():
             elif opts[0] == 'port':
                 assert opts[1:] in (['backend', '4000'], ['frontend', '80'])
                 print('127.0.0.1:' + ('4000' if opts[1] == 'backend' else '5173'))
-            elif opts == ['build', 'backend', 'frontend', 'media-worker', 'processing-worker']:
+            elif opts[:4] == ['build', 'backend', 'frontend', 'media-worker']:
+                assert opts[4:] == ([] if db['mode'] == 'external-only' else ['processing-worker'])
                 log(directory, 'build')
                 assert override.name == 'candidate.yml'
                 if case == 'build_failure':
                     return 1
                 assert images['media_worker'] == images['compression_worker']
                 for key, image in NEW.items():
+                    if key == 'processing_worker' and db['mode'] == 'external-only':
+                        continue
                     if case in ('unchanged', 'config_change') or (case == 'frontend_only' and key != 'frontend'):
                         image = db['images'][key]
                     db['tags'][images[key]] = image
@@ -73,6 +80,10 @@ def fake_command():
                 assert key in IDS
                 release = 'rollback' if override.name == 'rollback.yml' else 'candidate'
                 log(directory, f'up {release} {service}')
+                if service == 'backend':
+                    db['running_mode'] = (db['old_mode'] if release == 'rollback' else db['mode'])
+                    if release == 'rollback':
+                        assert f"WORKER_MODE: {db['old_mode']}" in override.read_text()
                 if release == 'rollback' and service == 'backend' and case == 'legacy_ready_failure':
                     assert '/health' in override.read_text()
                 if release == 'rollback' and service == 'backend' and case == 'rollback_failure':
@@ -95,7 +106,7 @@ def fake_command():
                 ):
                     return 1  # simulates a daemon failure after replacing a container
             elif opts[0] == 'rm':
-                assert opts[:3] == ['rm', '--stop', '--force'] and opts[3] in ('media-worker', 'compression-worker', 'processing-worker'), opts
+                assert opts[:3] == ['rm', '--stop', '--force'] and opts[3] in ('media-worker', 'compression-worker', 'processing-worker', 'rendition-image-worker', 'rendition-video-worker'), opts
                 service = opts[3]
                 key = service.replace('-', '_')
                 log(directory, f'rm {service}')
@@ -106,7 +117,9 @@ def fake_command():
                 raise AssertionError(opts)
         elif args[:3] == ['inspect', '--type', 'container']:
             service = next(k for k, v in db['containers'].items() if v == args[-1])
-            if 'config-hash' in args[-2]:
+            if args[-2] == '{{json .Config.Env}}':
+                print(json.dumps(['WORKER_MODE=' + db['running_mode']]))
+            elif 'config-hash' in args[-2]:
                 print('9drive-release/fixture-' + service + ':last', 'a' * 64)
             elif service == 'mysql':
                 assert '.State.Health.Status' in args[-2]
@@ -217,7 +230,7 @@ class DeployTests(unittest.TestCase):
         return subprocess.check_output(['git', '-C', str(repo), '-c', 'user.name=Release',
                                         '-c', 'user.email=fixture@example.invalid', *args], env=env, text=True)
 
-    def configure(self, case, mysql_health='healthy', with_worker=True, with_compression_worker=True, with_processing_worker=True):
+    def configure(self, case, mysql_health='healthy', with_worker=True, with_compression_worker=True, with_processing_worker=True, mode='hybrid', old_mode='hybrid'):
         containers = dict(IDS)
         images = dict(OLD)
         if case in ('unchanged', 'config_change', 'frontend_only'):
@@ -232,13 +245,15 @@ class DeployTests(unittest.TestCase):
             containers.pop('processing_worker', None)
             images.pop('processing_worker', None)
         (self.base / 'docker.json').write_text(json.dumps(dict(
-            case=case, containers=containers, mysql_health=mysql_health, images=images, tags={})))
+            case=case, containers=containers, mysql_health=mysql_health, images=images, tags={}, mode=mode, old_mode=old_mode, running_mode=old_mode)))
 
-    def invoke(self, *, sha=None, env_file=None, external=True):
+    def invoke(self, *, sha=None, env_file=None, external=True, confirm=False):
         args = [str(self.deploy / 'ops/release/deploy.sh'), '--project', NAME, '--state-dir', str(self.state),
                 '--env-file', str(env_file or self.env_file), '--expected-sha', sha or self.sha]
         if external:
             args.append('--external-env')
+        if confirm:
+            args.append('--confirm-external-ready')
         return subprocess.run(args, cwd=self.base, env=self.env, capture_output=True, text=True, timeout=30)
 
     def check_images(self, expected):
@@ -260,9 +275,10 @@ class DeployTests(unittest.TestCase):
         self.check_images(NEW)
         self.assertEqual(self.events(), ['ready old', 'frontend old', 'tag ' + OLD['backend'], 'tag ' + OLD['frontend'],
                                         'tag ' + OLD['media_worker'], 'tag ' + OLD['compression_worker'], 'tag ' + OLD['processing_worker'],
+                                        'tag ' + OLD['rendition_image_worker'], 'tag ' + OLD['rendition_video_worker'],
                                         'build', 'up candidate backend', 'ready new',
                                         'up candidate media-worker', 'up candidate compression-worker',
-                                        'up candidate processing-worker', 'up candidate frontend', 'frontend new', 'ready new'])
+                                        'up candidate processing-worker', 'up candidate rendition-image-worker', 'up candidate rendition-video-worker', 'up candidate frontend', 'frontend new', 'ready new'])
         self.assertEqual(list(self.state.iterdir()), [self.state / f'{NAME}.lock'])
 
     def test_cached_release_still_probes_without_restarting(self):
@@ -307,9 +323,9 @@ class DeployTests(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn('frontend smoke failed', run.stderr)
         self.assertEqual(self.ups(), ['up candidate backend', 'up candidate media-worker',
-                                      'up candidate compression-worker', 'up candidate processing-worker', 'up candidate frontend',
+                                      'up candidate compression-worker', 'up candidate processing-worker', 'up candidate rendition-image-worker', 'up candidate rendition-video-worker', 'up candidate frontend',
                                       'up rollback backend', 'up rollback media-worker',
-                                      'up rollback compression-worker', 'up rollback processing-worker', 'up rollback frontend'])
+                                      'up rollback compression-worker', 'up rollback processing-worker', 'up rollback rendition-image-worker', 'up rollback rendition-video-worker', 'up rollback frontend'])
         self.check_images(OLD)
 
     def test_proxy_must_serve_readiness_not_spa_fallback(self):
@@ -354,7 +370,7 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.check_images(NEW)
         self.assertEqual(self.ups(), ['up candidate backend', 'up candidate media-worker',
-                                      'up candidate compression-worker', 'up candidate processing-worker', 'up candidate frontend'])
+                                      'up candidate compression-worker', 'up candidate processing-worker', 'up candidate rendition-image-worker', 'up candidate rendition-video-worker', 'up candidate frontend'])
         self.assertIn('tag ' + OLD['media_worker'], self.events())
         self.assertNotIn('tag ' + OLD['compression_worker'], self.events())
 
@@ -461,6 +477,33 @@ class DeployTests(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn('root Compose config validation failed', run.stderr)
         self.assertNotIn('synthetic-invalid-config-secret', run.stderr + run.stdout)
+
+    def test_external_transition_requires_confirmation_before_build(self):
+        self.configure('success', mode='external-only')
+        run = self.invoke()
+        self.assertIn('requires --confirm-external-ready', run.stderr)
+        self.assertNotIn('build', self.events())
+
+    def test_external_mode_removes_executors_but_rolls_coordinators(self):
+        self.configure('success', mode='external-only')
+        run = self.invoke(confirm=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.check_images({k: v for k, v in NEW.items() if k not in ('media_worker', 'compression_worker', 'processing_worker')})
+        self.assertIn('up candidate rendition-image-worker', self.events())
+        self.assertIn('rm processing-worker', self.events())
+
+    def test_external_failure_restores_previous_mode_and_workers(self):
+        self.configure('frontend_failure', mode='external-only', old_mode='builtin-only')
+        run = self.invoke(confirm=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('original app images restored', run.stderr)
+        self.check_images(OLD)
+        self.assertEqual(json.loads((self.base / 'docker.json').read_text())['running_mode'], 'builtin-only')
+
+    def test_invalid_mode_fails_before_build(self):
+        self.configure('success', mode='bad')
+        self.assertIn('invalid backend WORKER_MODE', self.invoke().stderr)
+        self.assertNotIn('build', self.events())
 
 
 if __name__ == '__main__':

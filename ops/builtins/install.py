@@ -43,12 +43,36 @@ def write_workers(rows, *, release, face):
     return service
 
 
+def install_clock():
+    units = Path.home() / '.config/systemd/user'
+    units.mkdir(exist_ok=True, parents=True)
+    context = output(['docker', 'context', 'show']).strip()
+    backend = output(['docker', 'inspect', '-f', '{{.Name}}', output(['docker', 'compose', 'ps', '-q', 'backend']).strip()]).strip().lstrip('/')
+    for suffix in ['service', 'timer']:
+        source = ROOT / f'ops/builtins/clock.{suffix}'
+        target = units / f'9drive-cloud-clock.{suffix}'
+        target.write_text(source.read_text().replace('@CONTEXT@', context).replace('@BACKEND@', backend))
+    subprocess.run(SYSTEM + ['daemon-reload'], check=True)
+    subprocess.run(SYSTEM + ['enable', '--now', '9drive-cloud-clock.timer'], check=True)
+
+
 def install():
     parser = argparse.ArgumentParser()
     parser.add_argument('--owner', help='Administrator UUID; mandatory if multiple admins are active')
     parser.add_argument('--enable', action='store_true', help='Enable the installed grants, including previously paused workers')
+    parser.add_argument('--cloud-clock-only', action='store_true', help='Install only the external clock, without model workers')
     args = parser.parse_args()
+    if args.cloud_clock_only and (args.enable or args.owner):
+        parser.error('--cloud-clock-only does not provision model workers')
     os.umask(0o077)
+    mode = output(BACKEND + ['-p', 'process.env.WORKER_MODE']).strip()
+    if mode not in ('hybrid', 'builtin-only'):
+        raise SystemExit('Managed executors require WORKER_MODE=hybrid or builtin-only.')
+    if args.cloud_clock_only:
+        if output(BACKEND + ['-p', 'process.env.AI_CLOUD_CLOCK']).strip() != 'external':
+            raise SystemExit('Set AI_CLOUD_CLOCK=external before installing the external clock.')
+        install_clock()
+        return
     DATA.mkdir(parents=True, exist_ok=True)
     if not PY.is_file():
         raise SystemExit('Prepare ~/.local/share/9drive/runtime and the model files first.')
@@ -71,16 +95,9 @@ def install():
     rows = json.loads(output(BACKEND + ['dist/modules/ai/provision.js'], data=json.dumps(payload)))
     for row in rows:
         row['secret'] = credentials[row['grant']['task']]
-    service = write_workers(rows, release=release, face=False)
+    write_workers(rows, release=release, face=False)
     write_workers(rows, release=release, face=True)
-    context = output(['docker', 'context', 'show']).strip()
-    backend = output(['docker', 'inspect', '-f', '{{.Name}}', output(['docker', 'compose', 'ps', '-q', 'backend']).strip()]).strip().lstrip('/')
-    for suffix in ['service', 'timer']:
-        source = ROOT / f'ops/builtins/clock.{suffix}'
-        target = service.parent / f'9drive-cloud-clock.{suffix}'
-        target.write_text(source.read_text().replace('@CONTEXT@', context).replace('@BACKEND@', backend))
     subprocess.run(SYSTEM + ['daemon-reload'], check=True)
-    subprocess.run(SYSTEM + ['enable', '--now', '9drive-cloud-clock.timer'], check=True)
     subprocess.run(SYSTEM + ['enable', UNIT, FACE_UNIT], check=True)
     subprocess.run(SYSTEM + ['restart', UNIT, FACE_UNIT], check=True)
     print(f'Installed {len(rows)} workers. Check last_seen_at and systemctl --user status {UNIT} {FACE_UNIT}.')
