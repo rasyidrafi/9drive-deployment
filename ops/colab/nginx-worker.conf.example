@@ -1,0 +1,39 @@
+# Tailscale Serve TCP 9445 only. Never forward UI, owner API or enrollment.
+server {
+  listen 127.0.0.1:19445 ssl;
+  server_name worker.example.com;
+  ssl_certificate /etc/letsencrypt/live/worker.example.com/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/worker.example.com/privkey.pem;
+  access_log off;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-Proto https;
+  proxy_set_header X-Forwarded-For "";
+  proxy_set_header X-Real-IP "";
+  proxy_http_version 1.1;
+  proxy_request_buffering off;
+  proxy_buffering off;
+  proxy_send_timeout 3600s;
+  client_body_timeout 300s;
+  proxy_read_timeout 3600s;
+  location = /api/worker/v2 {
+    limit_except GET { deny all; }
+    proxy_pass http://127.0.0.1:9410/worker/v2;
+  }
+  location = /api/worker/v2/ai/register { return 404; }
+  location /api/worker/v2/ai/ {
+    proxy_pass http://127.0.0.1:9410/worker/v2/ai/;
+  }
+  location /api/worker/v2/media/ {
+    client_max_body_size 32m;
+    proxy_pass http://127.0.0.1:9410/worker/v2/media/;
+  }
+  location /api/worker/v2/compression/ {
+    client_max_body_size 5121m;
+    proxy_pass http://127.0.0.1:9410/worker/v2/compression/;
+  }
+  location /api/worker/v2/processing/ {
+    client_max_body_size 16g;
+    proxy_pass http://127.0.0.1:9410/worker/v2/processing/;
+  }
+  location / { return 404; }
+}

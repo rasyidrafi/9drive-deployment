@@ -1,0 +1,60 @@
+[
+  {
+    "task": "image.embedding",
+    "modelId": "google/siglip2-giant-opt-patch16-384",
+    "modelRevision": "a713301b217d38485fb2204c808367d10bc3cc40",
+    "label": "SigLIP 2 Giant-opt 384",
+    "dimension": 1536,
+    "contract": "image-vector-v1",
+    "rendition": "preview-384",
+    "metric": "cosine",
+    "photo": true,
+    "video": false,
+    "adapter": "external",
+    "sampling": "single-v1",
+    "maxFrames": 1,
+    "maxFaces": 0,
+    "norm": "l2",
+    "peoplePolicy": null,
+    "releaseLock": null,
+    "artifacts": [
+      {
+        "key": "part1",
+        "sha256": "9f6da5ad2e3178b0c1197b740c9ffefee0bc733ee8759095a5ea8c4c845a3f4e"
+      },
+      {
+        "key": "part2",
+        "sha256": "06e64949dd7cafc4d278723533e2591145ae8e5616d2c0c5d8458de25ceede34"
+      }
+    ]
+  },
+  {
+    "task": "face.analysis",
+    "modelId": "immich-app/antelopev2",
+    "modelRevision": "51ca7e153bccebdbae224779e23c9c243e2fec85",
+    "label": "AntelopeV2 SCRFD + ArcFace R100",
+    "dimension": 512,
+    "contract": "face-tracks-v1",
+    "rendition": "preview-1536",
+    "metric": "cosine",
+    "photo": true,
+    "video": true,
+    "adapter": "external",
+    "sampling": "face-diversity-v1",
+    "maxFrames": 4,
+    "maxFaces": 16,
+    "norm": "l2",
+    "peoplePolicy": null,
+    "releaseLock": null,
+    "artifacts": [
+      {
+        "key": "detector",
+        "sha256": "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91"
+      },
+      {
+        "key": "recognizer",
+        "sha256": "4ab1d6435d639628a6f3e5008dd4f929edf4c4124b1a7169e1048f9fef534cdf"
+      }
+    ]
+  }
+]
