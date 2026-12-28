@@ -1,6 +1,6 @@
 # Deployment TODO
 
-- [ ] After deploying the media dimensions feature and applying its database migration, run a one-time backfill for existing images and videos missing width or height. Save the dimensions to the database only; leave source files, hashes, and checksums unchanged. No recurring job or queue.
+- [x] After deploying `ce370ffd` on Ono and applying the media dimensions migration, backfilled 103 files (4 images and 99 videos). Verified that no active images or videos were missing dimensions. Only database metadata was updated; no recurring job or queue was created.
 
 ## Current limitations
 
