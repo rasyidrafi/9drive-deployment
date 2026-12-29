@@ -1,0 +1,21 @@
+{
+  "events": 1000,
+  "probes": 5170,
+  "total": 5170000,
+  "dirty": 4354,
+  "max_dirty": 60,
+  "changed": 802,
+  "mismatches": 0,
+  "final_restored": true,
+  "full_rebuilds": 10,
+  "local_rerank_ms": [
+    0.0302,
+    0.07182,
+    0.1166
+  ],
+  "dense_rerank_ms": [
+    6.16771,
+    7.28765,
+    7.86999
+  ]
+}

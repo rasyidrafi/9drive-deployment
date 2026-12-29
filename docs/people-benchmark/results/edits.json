@@ -1,0 +1,59 @@
+{
+  "test": {
+    "scenarios": 359,
+    "decisions": 1856030,
+    "local_vs_dense_mismatches": 0,
+    "owner_before": 1192,
+    "lost_owner": 263,
+    "shifted_to_other": 0,
+    "all_changes": 263,
+    "changed_outside_owner": 0,
+    "changed_other_accepted": 0,
+    "precheck_admitted": [
+      0,
+      3
+    ],
+    "precheck_spill": [
+      0,
+      1
+    ]
+  },
+  "att": {
+    "scenarios": 32,
+    "decisions": 6656,
+    "local_vs_dense_mismatches": 0,
+    "owner_before": 128,
+    "lost_owner": 0,
+    "shifted_to_other": 0,
+    "all_changes": 0,
+    "changed_outside_owner": 0,
+    "changed_other_accepted": 0,
+    "precheck_admitted": [
+      0,
+      0
+    ],
+    "precheck_spill": [
+      0,
+      0
+    ]
+  },
+  "cfp": {
+    "scenarios": 400,
+    "decisions": 1466000,
+    "local_vs_dense_mismatches": 0,
+    "owner_before": 2142,
+    "lost_owner": 12,
+    "shifted_to_other": 0,
+    "all_changes": 13,
+    "changed_outside_owner": 1,
+    "changed_other_accepted": 0,
+    "precheck_admitted": [
+      0,
+      1
+    ],
+    "precheck_spill": [
+      0,
+      0
+    ]
+  }
+}

@@ -1,0 +1,157 @@
+{
+  "counts": {
+    "input": 400,
+    "detected": 400,
+    "multiple": 0,
+    "identities": 40,
+    "selected": 400,
+    "albums": 32,
+    "enrollment": 192,
+    "known": 128,
+    "unknown": 80,
+    "injections_per_arm": 8,
+    "below_quality": 0
+  },
+  "v3": {
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "bounded": {
+    "correct": 117,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 0.914062,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "max_only": {
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 8,
+    "hard_spill": 8,
+    "random_to_target": 8,
+    "hard_to_target": 8
+  },
+  "k12_g0": {
+    "active": 32,
+    "refs": 192,
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "k4_g0.32": {
+    "active": 32,
+    "refs": 128,
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "k8_g0.32": {
+    "active": 32,
+    "refs": 192,
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "k16_g0.32": {
+    "active": 32,
+    "refs": 192,
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "k24_g0.32": {
+    "active": 32,
+    "refs": 192,
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "k9999_g0.32": {
+    "active": 32,
+    "refs": 192,
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "k12_g0.32_diverse": {
+    "active": 32,
+    "refs": 192,
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "k12_g0.32": {
+    "active": 32,
+    "refs": 192,
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "primary": {
+    "active": 32,
+    "refs": 192,
+    "correct": 128,
+    "wrong": 0,
+    "unknown_fp": 0,
+    "macro": 1.0,
+    "random_spill": 0,
+    "hard_spill": 0,
+    "random_to_target": 0,
+    "hard_to_target": 0
+  },
+  "macro_delta_v3_ci95": [
+    0.0,
+    0.0
+  ]
+}
