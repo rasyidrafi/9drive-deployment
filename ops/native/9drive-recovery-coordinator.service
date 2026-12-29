@@ -1,0 +1,29 @@
+[Unit]
+Description=9Drive trusted remote recovery coordinator
+After=network-online.target 9drive-api.service
+
+[Service]
+User=nineapp
+WorkingDirectory=/opt/9drive/current/backend
+EnvironmentFile=/etc/9drive/app.env
+EnvironmentFile=/etc/9drive/flagship.env
+EnvironmentFile=/etc/9drive/recovery.env
+EnvironmentFile=/etc/9drive/recovery-coordinator.env
+Environment=PATH=/opt/9drive/current/bin:/usr/bin:/bin
+ExecStart=/opt/9drive/current/bin/bun src/recovery-direct-coordinator.ts
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=45
+UMask=0077
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
+MemoryHigh=512M
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=96
+CPUQuota=100%
+
+[Install]
+WantedBy=multi-user.target

@@ -18,25 +18,12 @@ services:
         DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}
         JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
         TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in .env}
-      AI_CLOUD_CLOCK: ${AI_CLOUD_CLOCK:-internal}
       # Filen requires fixed-length uploads without optional checksum trailers.
       AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10737418240}
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
       RECAPTCHA_SECRET_KEY: ${RECAPTCHA_SECRET_KEY:-}
-
-  media-worker:
-    extends: { file: ./9drive/docker-compose.yml, service: media-worker }
-
-  compression-worker:
-    extends: { file: ./9drive/docker-compose.yml, service: compression-worker }
-
-  processing-worker:
-    extends: { file: ./9drive/docker-compose.yml, service: processing-worker }
-    build:
-      additional_contexts:
-        contracts: ./9drive/contracts
 
   rendition-image-worker:
     extends: { file: ./9drive/docker-compose.yml, service: rendition-image-worker }
@@ -46,15 +33,16 @@ services:
     extends: { file: ./9drive/docker-compose.yml, service: rendition-video-worker }
     environment: *required-credentials
 
+  recovery-coordinator:
+    extends: { file: ./9drive/docker-compose.yml, service: recovery-coordinator }
+    environment:
+      <<: *required-credentials
+      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@localhost:3306/${MYSQL_DATABASE:-9drive}?socket=/var/run/mysqld/mysqld.sock
+
   frontend:
     extends: { file: ./9drive/docker-compose.yml, service: frontend }
 
 volumes:
-  media_outputs:
-  media_secrets:
-  compression_secrets:
-  processing_secrets:
   rendition_outputs:
-  compression_scratch:
-  processing_scratch:
   mysql_data:
+  mysql_socket:

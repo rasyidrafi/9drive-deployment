@@ -7,11 +7,11 @@ say() { printf '9drive-release: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
 usage() {
   printf '%s\n' 'Usage: ops/release/deploy.sh --project NAME --state-dir DIR [--env-file FILE]' \
-    '                             [--expected-sha SHA] [--external-env] [--confirm-external-ready]'
+    '                             [--expected-sha SHA] [--external-env]'
 }
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
-project= state_dir= expected_sha= env_file="$root/.env" external_env=0 external_ready=0
+project= state_dir= expected_sha= env_file="$root/.env" external_env=0
 while (( $# )); do
   case $1 in
     --project|--state-dir|--env-file|--expected-sha)
@@ -24,7 +24,6 @@ while (( $# )); do
       esac
       shift 2 ;;
     --external-env) external_env=1; shift ;;
-    --confirm-external-ready) external_ready=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -148,36 +147,37 @@ rollback_launch_override() {
       python3 -c 'import json,sys; entry,cmd=map(json.loads,sys.stdin.read().splitlines()); print("    entrypoint: " + json.dumps(entry).replace("$", "$$")); print("    command: " + json.dumps(cmd).replace("$", "$$"))'
   fi
 }
+coordinator_service() {
+  case "$1" in
+    image|video) printf 'rendition-%s-worker\n' "$1" ;;
+    recovery) printf 'recovery-coordinator\n' ;;
+    *) return 1 ;;
+  esac
+}
+direct_image() {
+  local label
+  label=$(d 30s image inspect --format '{{index .Config.Labels "io.9drive.control-plane"}}' "$1" 2>/dev/null) || return 1
+  [[ $label == direct-s3-v1 ]]
+}
 write_override() {
-  local file=$1 backend=$2 frontend=$3 probe=${4:-} worker=${5:-} compression_worker=${6:-} processing_worker=${7:-} worker_mode=${8:-} image_coordinator=${9:-${5:-$2}} video_coordinator=${10:-${5:-$2}}
+  local file=$1 backend=$2 frontend=$3 probe=${4:-} image_coordinator=$5 video_coordinator=$6 recovery_coordinator=$7
   {
     printf 'services:\n  backend:\n    image: %s\n' "$backend"
-    [[ -z $worker_mode ]] || printf '    environment:\n      WORKER_MODE: %s\n' "$worker_mode"
     if [[ -n $probe ]]; then
       rollback_launch_override backend || return 1
     fi
     printf '  frontend:\n    image: %s\n' "$frontend"
     printf '  rendition-image-worker:\n    image: %s\n' "$image_coordinator"
-    [[ -z $worker_mode ]] || printf '    environment:\n      WORKER_MODE: %s\n' "$worker_mode"
-    if [[ -n $probe && $image_coordinator != "${worker:-$backend}" ]]; then
+    if [[ -n $probe ]]; then
       rollback_launch_override rendition-image-worker || return 1
     fi
     printf '  rendition-video-worker:\n    image: %s\n' "$video_coordinator"
-    [[ -z $worker_mode ]] || printf '    environment:\n      WORKER_MODE: %s\n' "$worker_mode"
-    if [[ -n $probe && $video_coordinator != "${worker:-$backend}" ]]; then
+    if [[ -n $probe ]]; then
       rollback_launch_override rendition-video-worker || return 1
     fi
-    if [[ -n $worker ]]; then
-      printf '  media-worker:\n    image: %s\n' "$worker"
-    fi
-    if [[ -n $compression_worker ]]; then
-      printf '  compression-worker:\n    image: %s\n' "$compression_worker"
-    fi
-    if [[ -n $processing_worker ]]; then
-      printf '  processing-worker:\n    image: %s\n' "$processing_worker"
-      if [[ -n $probe ]]; then
-        rollback_launch_override processing-worker || return 1
-      fi
+    printf '  recovery-coordinator:\n    image: %s\n' "$recovery_coordinator"
+    if [[ -n $probe ]]; then
+      rollback_launch_override recovery-coordinator || return 1
     fi
   } > "$file"
 }
@@ -202,7 +202,7 @@ recreate() {
 
 rollback="$work/rollback.yml"
 candidate="$work/candidate.yml"
-armed=0 touched_backend=0 touched_worker=0 touched_compression_worker=0 touched_processing_worker=0 touched_image_coordinator=0 touched_video_coordinator=0 touched_frontend=0 committed=0
+armed=0 touched_backend=0 touched_image_coordinator=0 touched_video_coordinator=0 touched_recovery_coordinator=0 touched_frontend=0 committed=0
 cleanup() {
   local result=$? ok=1
   trap - EXIT
@@ -213,48 +213,16 @@ cleanup() {
     say 'release failed; restoring touched services from their original images (no database restore)'
     if (( touched_backend )); then
       if recreate "$rollback" backend && [[ $(running_image backend) == "$old_backend" ]] && loopback_port backend 4000 4000; then
-        # Some pre-readiness releases only implement /health. We use that route
-        # for rollback only when explicitly observed on this same baseline.
         wait_for 4000 "$old_backend_probe" || ok=0
       else
         ok=0
       fi
     fi
-    if (( touched_worker )); then
-      if [[ -n $old_worker ]]; then
-        if ! recreate "$rollback" media-worker || [[ $(running_image media-worker) != "$old_worker" ]]; then
-          ok=0
-        fi
-      elif ! c 3m "$rollback" rm --stop --force media-worker >/dev/null 2>&1; then
-        ok=0
-      fi
-    fi
-    if (( touched_compression_worker )); then
-      if [[ -n $old_compression_worker ]]; then
-        if ! recreate "$rollback" compression-worker || [[ $(running_image compression-worker) != "$old_compression_worker" ]]; then
-          ok=0
-        fi
-      elif ! c 3m "$rollback" rm --stop --force compression-worker >/dev/null 2>&1; then
-        ok=0
-      fi
-    fi
-    if (( touched_processing_worker )); then
-      if [[ -n $old_processing_worker ]]; then
-        if ! recreate "$rollback" processing-worker || [[ $(running_image processing-worker) != "$old_processing_worker" ]]; then
-          ok=0
-        fi
-      elif ! c 3m "$rollback" rm --stop --force processing-worker >/dev/null 2>&1; then
-        ok=0
-      fi
-    fi
-    for coordinator in image video; do
+    for coordinator in image video recovery; do
+      service=$(coordinator_service "$coordinator")
       touched_var="touched_${coordinator}_coordinator"; old_var="old_${coordinator}_coordinator"
       if (( ${!touched_var} )); then
-        if [[ -n ${!old_var} ]]; then
-          recreate "$rollback" "rendition-$coordinator-worker" && [[ $(running_image "rendition-$coordinator-worker") == "${!old_var}" ]] || ok=0
-        else
-          c 3m "$rollback" rm --stop --force "rendition-$coordinator-worker" >/dev/null 2>&1 || ok=0
-        fi
+        recreate "$rollback" "$service" && [[ $(running_image "$service") == "${!old_var}" ]] || ok=0
       fi
     done
     # nginx resolves the backend address at startup. A backend-only rollback
@@ -267,28 +235,11 @@ cleanup() {
       fi
     fi
     [[ $(running_image backend) == "$old_backend" && $(running_image frontend) == "$old_frontend" ]] && mysql_healthy || ok=0
-    if [[ -n $old_worker ]]; then
-      [[ $(running_image media-worker) == "$old_worker" ]] || ok=0
-    elif c 30s "$rollback" ps --all --quiet media-worker 2>/dev/null | grep -q .; then
-      ok=0
-    fi
-    if [[ -n $old_compression_worker ]]; then
-      [[ $(running_image compression-worker) == "$old_compression_worker" ]] || ok=0
-    elif c 30s "$rollback" ps --all --quiet compression-worker 2>/dev/null | grep -q .; then
-      ok=0
-    fi
-    if [[ -n $old_processing_worker ]]; then
-      [[ $(running_image processing-worker) == "$old_processing_worker" ]] || ok=0
-    elif c 30s "$rollback" ps --all --quiet processing-worker 2>/dev/null | grep -q .; then
-      ok=0
-    fi
-    for coordinator in image video; do
+    no_local_executors || ok=0
+    for coordinator in image video recovery; do
+      service=$(coordinator_service "$coordinator")
       old_var="old_${coordinator}_coordinator"
-      if [[ -n ${!old_var} ]]; then
-        [[ $(running_image "rendition-$coordinator-worker") == "${!old_var}" ]] || ok=0
-      elif c 30s "$rollback" ps --all --quiet "rendition-$coordinator-worker" 2>/dev/null | grep -q .; then
-        ok=0
-      fi
+      [[ $(running_image "$service") == "${!old_var}" ]] || ok=0
     done
     if (( ! ok )); then
       say "rollback incomplete or unhealthy; preserve $pending and follow the recovery runbook"
@@ -308,99 +259,90 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 c 30s '' config --quiet >/dev/null 2>&1 || die 'root Compose config validation failed'
-worker_mode=$(c 30s '' config --format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["backend"]["environment"].get("WORKER_MODE", "hybrid"))') || die 'cannot resolve backend worker mode'
-case $worker_mode in hybrid|builtin-only|external-only) ;; *) die 'invalid backend WORKER_MODE' ;; esac
+worker_mode=$(c 30s '' config --format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["backend"]["environment"].get("WORKER_MODE", ""))') || die 'cannot resolve backend worker mode'
+[[ $worker_mode == external-only ]] || die 'release requires external-only backend WORKER_MODE'
 mysql_id=$(container mysql) && mysql_healthy || die 'existing project must have exactly one healthy MySQL container'
 old_backend=$(running_image backend) && old_frontend=$(running_image frontend) ||
   die 'existing project must have exactly one running backend and frontend'
 backend_id=$(container backend) || die 'cannot inspect existing backend'
-old_worker_mode=$(d 30s inspect --type container --format '{{json .Config.Env}}' "$backend_id" 2>/dev/null | python3 -c 'import json,sys; values=[v.split("=",1)[1] for v in json.load(sys.stdin) if v.startswith("WORKER_MODE=")]; assert len(values)<=1; print(values[0] if values else "hybrid")') || die 'cannot identify previous worker mode'
-case $old_worker_mode in hybrid|builtin-only|external-only) ;; *) die 'invalid previous backend WORKER_MODE' ;; esac
-if [[ $worker_mode == external-only && $old_worker_mode != external-only ]] && (( ! external_ready )); then
-  die 'transition to external-only requires --confirm-external-ready; see the release runbook'
-fi
+old_worker_mode=$(d 30s inspect --type container --format '{{json .Config.Env}}' "$backend_id" 2>/dev/null | python3 -c 'import json,sys; values=[v.split("=",1)[1] for v in json.load(sys.stdin) if v.startswith("WORKER_MODE=")]; assert len(values)<=1; print(values[0] if values else "")') || die 'cannot identify previous worker mode'
+[[ $old_worker_mode == external-only ]] || die 'previous backend is not external-only; migrate using a compatible release first'
+# Compose no longer knows the removed services. Inspect all containers by project
+# and service labels, including stopped orphans, and refuse an unsafe migration.
+no_local_executors() {
+  local service ids
+  for service in media-worker compression-worker processing-worker recovery-worker worker-thumbnail worker-processing worker-compression worker-recovery; do
+    ids=$(d 30s ps --all --quiet --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.service=$service" 2>/dev/null) || return 1
+    [[ -z $ids ]] || return 1
+  done
+}
+no_local_executors || die 'local executor containers exist or cannot be inspected; operator migration required'
 loopback_port backend 4000 4000 && loopback_port frontend 80 5173 ||
   die 'existing backend and frontend must use the standard loopback port bindings'
-# Allow upgrading a legacy /health-only backend, but never mask a failing /ready.
-baseline_status=$(http_status 4000 /ready) || die 'existing backend does not respond on loopback'
-case $baseline_status in
-  200) old_backend_probe=/ready ;;
-  404) probe 4000 /health || die 'existing legacy backend is unhealthy'; old_backend_probe=/health ;;
-  *) die 'existing backend is not ready' ;;
-esac
+old_backend_probe=/ready
+probe 4000 /ready || die 'existing backend is not ready'
 probe 5173 / || die 'existing frontend does not serve the expected app on loopback'
 
 tag="${head:0:12}-${work##*.}"
 old_backend_tag="9drive-release-rollback/$project-backend:$tag"
 old_frontend_tag="9drive-release-rollback/$project-frontend:$tag"
-old_worker_tag="9drive-release-rollback/$project-media-worker:$tag"
-old_compression_worker_tag="9drive-release-rollback/$project-compression-worker:$tag"
-old_processing_worker_tag="9drive-release-rollback/$project-processing-worker:$tag"
 new_backend_tag="9drive-release/$project-backend:$tag"
 new_frontend_tag="9drive-release/$project-frontend:$tag"
-new_worker_tag="9drive-release/$project-media-worker:$tag"
-new_processing_worker_tag="9drive-release/$project-processing-worker:$tag"
-old_worker=$(running_image media-worker 2>/dev/null || true)
-old_compression_worker=$(running_image compression-worker 2>/dev/null || true)
-old_processing_worker=$(running_image processing-worker 2>/dev/null || true)
-old_image_coordinator=$(running_image rendition-image-worker 2>/dev/null || true)
-old_video_coordinator=$(running_image rendition-video-worker 2>/dev/null || true)
+new_worker_tag="9drive-release/$project-rendition-coordinator:$tag"
+old_image_coordinator=$(running_image rendition-image-worker) &&
+  old_video_coordinator=$(running_image rendition-video-worker) &&
+  old_recovery_coordinator=$(running_image recovery-coordinator) || die 'all direct coordinators must already be running'
+for image in "$old_backend" "$old_frontend" "$old_image_coordinator" "$old_video_coordinator" "$old_recovery_coordinator"; do
+  direct_image "$image" || die 'existing stack lacks direct S3 release labels; operator migration required'
+done
 old_image_coordinator_tag="9drive-release-rollback/$project-rendition-image-worker:$tag"
 old_video_coordinator_tag="9drive-release-rollback/$project-rendition-video-worker:$tag"
-write_override "$candidate" "$new_backend_tag" "$new_frontend_tag" "" "$new_worker_tag" "$new_worker_tag" "$new_processing_worker_tag"
+old_recovery_coordinator_tag="9drive-release-rollback/$project-recovery-coordinator:$tag"
+write_override "$candidate" "$new_backend_tag" "$new_frontend_tag" "" "$new_worker_tag" "$new_worker_tag" "$new_worker_tag"
 d 30s image tag "$old_backend" "$old_backend_tag" >/dev/null 2>&1 &&
   d 30s image tag "$old_frontend" "$old_frontend_tag" >/dev/null 2>&1 || die 'cannot tag original images; no app containers changed'
-if [[ -n $old_worker ]]; then
-  d 30s image tag "$old_worker" "$old_worker_tag" >/dev/null 2>&1 ||
-    die 'cannot tag original media worker; no app containers changed'
-fi
-if [[ -n $old_compression_worker ]]; then
-  d 30s image tag "$old_compression_worker" "$old_compression_worker_tag" >/dev/null 2>&1 ||
-    die 'cannot tag original compression worker; no app containers changed'
-fi
-if [[ -n $old_processing_worker ]]; then
-  d 30s image tag "$old_processing_worker" "$old_processing_worker_tag" >/dev/null 2>&1 ||
-    die 'cannot tag original processing worker; no app containers changed'
-fi
-for coordinator in image video; do
+for coordinator in image video recovery; do
   old_var="old_${coordinator}_coordinator"; tag_var="old_${coordinator}_coordinator_tag"
   if [[ -n ${!old_var} ]]; then
     d 30s image tag "${!old_var}" "${!tag_var}" >/dev/null 2>&1 || die 'cannot tag original coordinator image'
   fi
 done
-write_override "$rollback" "$old_backend_tag" "$old_frontend_tag" "$old_backend_probe" "${old_worker:+$old_worker_tag}" "${old_compression_worker:+$old_compression_worker_tag}" "${old_processing_worker:+$old_processing_worker_tag}" "$old_worker_mode" "${old_image_coordinator:+$old_image_coordinator_tag}" "${old_video_coordinator:+$old_video_coordinator_tag}" ||
+write_override "$rollback" "$old_backend_tag" "$old_frontend_tag" "$old_backend_probe" "$old_image_coordinator_tag" "$old_video_coordinator_tag" "$old_recovery_coordinator_tag" ||
   die 'cannot preserve original launch settings; no app containers changed'
 rollback_tags="$old_backend_tag, $old_frontend_tag"
-[[ -z $old_worker ]] || rollback_tags+=", $old_worker_tag"
-[[ -z $old_compression_worker ]] || rollback_tags+=", $old_compression_worker_tag"
-[[ -z $old_processing_worker ]] || rollback_tags+=", $old_processing_worker_tag"
 [[ -z $old_image_coordinator ]] || rollback_tags+=", $old_image_coordinator_tag"
 [[ -z $old_video_coordinator ]] || rollback_tags+=", $old_video_coordinator_tag"
+rollback_tags+=", $old_recovery_coordinator_tag"
 say "rollback tags: $rollback_tags"
 say "building deployment $head (9drive $pin)"
 build_started=$SECONDS
-# The two trusted coordinators share the media image even without local executors.
-build_services=(backend frontend media-worker)
-[[ $worker_mode == external-only ]] || build_services+=(processing-worker)
+# All metadata coordinators use the same backend build context and image.
+build_services=(backend frontend rendition-image-worker)
 c 30m "$candidate" build "${build_services[@]}" >/dev/null 2>&1 || die 'app image build failed; no app containers changed'
 new_backend=$(d 30s image inspect --format '{{.Id}}' "$new_backend_tag" 2>/dev/null) &&
   new_frontend=$(d 30s image inspect --format '{{.Id}}' "$new_frontend_tag" 2>/dev/null) &&
   new_worker=$(d 30s image inspect --format '{{.Id}}' "$new_worker_tag" 2>/dev/null) || die 'cannot identify built app images'
 [[ $new_backend =~ ^sha256:[a-f0-9]{64}$ && $new_frontend =~ ^sha256:[a-f0-9]{64}$ && $new_worker =~ ^sha256:[a-f0-9]{64}$ ]] || die 'invalid built image IDs'
-if [[ $worker_mode != external-only ]]; then
-  new_processing_worker=$(d 30s image inspect --format '{{.Id}}' "$new_processing_worker_tag" 2>/dev/null) || die 'cannot identify processing worker image'
-  [[ $new_processing_worker =~ ^sha256:[a-f0-9]{64}$ ]] || die 'invalid processing worker image ID'
-fi
+for image in "$new_backend" "$new_frontend" "$new_worker"; do
+  direct_image "$image" || die 'candidate is missing direct S3 release labels'
+done
+for coordinator in image video recovery; do
+  service=$(coordinator_service "$coordinator")
+  old_var="old_${coordinator}_coordinator"
+  [[ $(running_image "$service") == "${!old_var}" ]] || die 'running coordinators changed during build'
+done
+no_local_executors || die 'local executor containers appeared or cannot be inspected'
 [[ $(running_image backend) == "$old_backend" && $(running_image frontend) == "$old_frontend" ]] && mysql_healthy ||
   die 'running project changed during build; refusing to replace it'
 
 say "build finished in $((SECONDS - build_started))s; starting rollout"
 rollout_started=$SECONDS
-printf 'deployment=%s\n9drive=%s\nmysql=%s\nbackend=%s\nfrontend=%s\nworker-mode=%s\nmedia-worker=%s\ncompression-worker=%s\nprocessing-worker=%s\nrendition-image-worker=%s\nrendition-video-worker=%s\n' \
-  "$head" "$pin" "$mysql_id" "$old_backend" "$old_frontend" "$old_worker_mode" "${old_worker:-}" "${old_compression_worker:-}" "${old_processing_worker:-}" "${old_image_coordinator:-}" "${old_video_coordinator:-}" > "$work/baseline"
+printf 'deployment=%s\n9drive=%s\nmysql=%s\nbackend=%s\nfrontend=%s\nworker-mode=%s\nrendition-image-worker=%s\nrendition-video-worker=%s\nrecovery-coordinator=%s\n' \
+  "$head" "$pin" "$mysql_id" "$old_backend" "$old_frontend" "$old_worker_mode" "$old_image_coordinator" "$old_video_coordinator" "$old_recovery_coordinator" > "$work/baseline"
 ln -sT -- "$work" "$pending" || die 'cannot persist the rollback marker'
 armed=1
-if [[ $old_backend_probe != /ready ]] || ! unchanged backend "$old_backend" "$new_backend"; then
+if ! unchanged backend "$old_backend" "$new_backend"; then
   touched_backend=1
   recreate "$candidate" backend || die 'backend recreate failed'
 fi
@@ -409,42 +351,8 @@ loopback_port backend 4000 4000 || die 'backend has unexpected port bindings'
 wait_for 4000 /ready || die 'backend /ready did not return HTTP 200'
 mysql_healthy || die 'MySQL state changed after backend rollout'
 
-if [[ $worker_mode != external-only ]]; then
-  if ! unchanged media-worker "$old_worker" "$new_worker"; then
-    touched_worker=1
-    recreate "$candidate" media-worker || die 'media-worker recreate failed'
-  fi
-  [[ $(running_image media-worker) == "$new_worker" ]] || die 'media-worker is not running the built image'
-  mysql_healthy || die 'MySQL state changed after media-worker rollout'
-
-  if ! unchanged compression-worker "$old_compression_worker" "$new_worker"; then
-    touched_compression_worker=1
-    recreate "$candidate" compression-worker || die 'compression-worker recreate failed'
-  fi
-  [[ $(running_image compression-worker) == "$new_worker" ]] || die 'compression-worker is not running the built image'
-  mysql_healthy || die 'MySQL state changed after compression-worker rollout'
-
-  if ! unchanged processing-worker "$old_processing_worker" "$new_processing_worker"; then
-    touched_processing_worker=1
-    recreate "$candidate" processing-worker || die 'processing-worker recreate failed'
-  fi
-  [[ $(running_image processing-worker) == "$new_processing_worker" ]] || die 'processing-worker is not running the built image'
-  mysql_healthy || die 'MySQL state changed after processing-worker rollout'
-else
-  for service in media-worker compression-worker processing-worker; do
-    case $service in
-      media-worker) touched_worker=1 ;;
-      compression-worker) touched_compression_worker=1 ;;
-      processing-worker) touched_processing_worker=1 ;;
-    esac
-    c 3m "$candidate" rm --stop --force "$service" >/dev/null 2>&1 || die "cannot stop $service"
-    remaining=$(c 30s "$candidate" ps --all --quiet "$service" 2>/dev/null) || die "cannot inspect $service"
-    [[ -z $remaining ]] || die "$service still exists"
-  done
-fi
-
-for coordinator in image video; do
-  service="rendition-$coordinator-worker"
+for coordinator in image video recovery; do
+  service=$(coordinator_service "$coordinator")
   old_var="old_${coordinator}_coordinator"; touched_var="touched_${coordinator}_coordinator"
   if ! unchanged "$service" "${!old_var}" "$new_worker"; then
     printf -v "$touched_var" 1
@@ -461,15 +369,8 @@ fi
 [[ $(running_image frontend) == "$new_frontend" ]] || die 'frontend is not running the built image'
 loopback_port frontend 80 5173 || die 'frontend has unexpected port bindings'
 wait_for 5173 / || die 'frontend smoke failed'
-[[ $(running_image backend) == "$new_backend" && $(running_image frontend) == "$new_frontend" && $(running_image rendition-image-worker) == "$new_worker" && $(running_image rendition-video-worker) == "$new_worker" ]] &&
+[[ $(running_image backend) == "$new_backend" && $(running_image frontend) == "$new_frontend" && $(running_image rendition-image-worker) == "$new_worker" && $(running_image rendition-video-worker) == "$new_worker" && $(running_image recovery-coordinator) == "$new_worker" ]] &&
   probe 4000 /ready && probe 5173 /api/ready && mysql_healthy || die 'final app image or readiness checks failed'
-if [[ $worker_mode == external-only ]]; then
-  for service in media-worker compression-worker processing-worker; do
-    remaining=$(c 30s "$candidate" ps --all --quiet "$service" 2>/dev/null) || die "cannot inspect $service"
-    [[ -z $remaining ]] || die "$service unexpectedly exists"
-  done
-else
-  [[ $(running_image media-worker) == "$new_worker" && $(running_image compression-worker) == "$new_worker" && $(running_image processing-worker) == "$new_processing_worker" ]] || die 'final worker image checks failed'
-fi
+no_local_executors || die 'local executor containers exist or cannot be inspected'
 committed=1
 say "deployment $head passed; rollout $((SECONDS - rollout_started))s; MySQL was not recreated"

@@ -1,41 +1,27 @@
 # 9Drive deployment
 
-This repository pins the [9Drive application](9drive/README.md) as a Git submodule. Run Compose from **this root**, not both checkouts. Edit shared services in `9drive/docker-compose.yml`; the root Compose files inherit them and override deployment policy.
+The [application](9drive/README.md) is a pinned submodule. This repository owns deployment policy, nginx and systemd units. The application host runs authentication, metadata, scheduling and signing. Browsers and trusted external workers transfer all file contents directly over signed S3 HTTPS requests. Heavy processing and media scratch belong on a separate worker machine.
 
-## First install
+## First installation
 
-```sh
-git submodule update --init 9drive
-cp .env.example .env
-chmod 600 .env
-# Fill in the four required secrets with separate random hex values.
-docker compose config -q
-docker compose up -d --build
-docker compose ps
-```
-
-Register the first admin at <http://localhost:5173> before exposing the site. Keep ports on loopback behind [HTTPS](nginx/9drive.conf.example). Back up MySQL, secrets and provider data. Never remove volumes during upgrades.
+1. Initialize the submodule with `git submodule update --init 9drive`. Use this repository root for Compose. Use Linux with host networking support for the loopback recovery coordinator.
+2. Copy `.env.example` to a private `.env` with mode 0600. Set unique secrets and the public HTTPS origin. On a fresh database use the deliberately unregistered ID `pending-enrollment` for each required worker ID until registration. Keep the site on loopback during setup.
+3. Start only the registration services with `docker compose up -d --build mysql backend frontend`. Register the owner at <http://localhost:5173>. Enroll trusted owner-scoped thumbnail, processing and compression workers. Keep the one-time tokens on the worker host.
+4. Set `TRUSTED_COMPRESSION_WORKER_ID` to the authorized compression IDs separated by commas. Set `MEDIA_RECOVERY_REMOTE_WORKER_ID` to a processing registration granted both rendition tasks. Provision the [private TLS coordinator](9drive/docs/storage/media-recovery.md). Mount a directory containing `server.crt` and `server.key` via `MEDIA_RECOVERY_TLS_DIRECTORY`. Only the certificate goes to the worker.
+5. Validate the configuration with `docker compose config -q`. Start the complete control stack with `docker compose up -d --build`. Start [external workers](9drive/workers/README.md) from the same revision on their separate machine. Check readiness, registered grants, heartbeats and owner routes before opening [HTTPS ingress](nginx/9drive.conf.example).
+6. Connect an [HTTPS S3 account](docs/storage/uploads.md). Protect MySQL, provider data and encryption keys with independent backups.
 
 ## Operator guides
 
 | Task | Guide |
 | --- | --- |
-| Upgrade an existing stack | [Release, GitHub Actions and rollback](ops/release/README.md) |
-| Configure storage | [Upload limits and cleanup](docs/storage/uploads.md) · [Direct S3 playback](docs/storage/direct-playback.md) |
-| Serve previews | [Playback and verification](docs/media/playback.md) · [Rendition workers and queue](docs/media/renditions.md) |
-| Manage workers | [Thumbnail operations](ops/media/README.md) · [Thumbnail protocol](docs/workers/thumbnail-protocol.md) · [Compression](docs/workers/compression.md) |
-| Enable optional AI | [Build and consent](9drive/docs/core-and-ai.md) · [Local workers](ops/builtins/README.md) · [Profiles and indexing](9drive/docs/vector-index.md) |
-| Set up private People groups | [Fresh installation and deletion scope](9drive/docs/people.md) · [Private Qdrant overlay](9drive/docs/vector-index.md) · [Required offline model release](9drive/worker/examples/real_models/FACE_MODELS.md) |
+| Upgrade | [Compose releases](ops/release/README.md) · [Native release](9drive/docs/native-release.md) |
+| Configure storage | [Direct upload and cleanup](docs/storage/uploads.md) · [Direct playback](docs/storage/direct-playback.md) |
+| Serve previews | [Playback](docs/media/playback.md) · [Rendition scheduling](docs/media/renditions.md) |
+| Manage workers | [Thumbnail operations](ops/media/README.md) · [Thumbnail protocol](docs/workers/thumbnail-protocol.md) · [Compression](docs/workers/compression.md) · [Recovery](9drive/docs/storage/media-recovery.md) |
+| Enable optional AI | [Build and consent](9drive/docs/core-and-ai.md) · [Profiles and indexing](9drive/docs/vector-index.md) · [Worker contract](9drive/contracts/worker/v2/AI.md) |
+| Manage People | [Scope and deletion](9drive/docs/people.md) · [Offline model release](9drive/worker/examples/real_models/FACE_MODELS.md) |
 
-For a manual inference-worker image build, use `9drive/` as the build context: from this checkout, run `(cd 9drive && docker build -f worker/Dockerfile .)`. Use `worker/Dockerfile.real` for the real-model image after preparing the required artifacts. The AI worker uses [schema 3 on transport v2](9drive/contracts/worker/v2/AI.md).
+## Validation
 
-## Verify changes
-
-```sh
-bash ops/media/check.sh
-bun test ops/media/edge.test.mjs
-bash -n ops/release/deploy.sh
-python3 ops/release/test_release.py
-```
-
-Push application commits before updating the `9drive` pin. Deployment CI builds that exact revision and runs the isolated browser suite.
+Use the guarded checks in [AGENTS.md](AGENTS.md). Deployment CI checks Compose with synthetic configuration, tests nginx on loopback, simulates release failures with fake commands and exercises isolated S3, MySQL and Chromium. Keep live services and real credentials out of validation. Publish the application commit before advancing this repository's pin.

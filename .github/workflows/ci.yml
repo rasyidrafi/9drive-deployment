@@ -49,8 +49,14 @@ jobs:
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
         with:
           bun-version: 1.5.0
+      - name: Install nginx for loopback ingress tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nginx
       - name: Validate deployment and simulate release failures
         env:
+          TRUSTED_COMPRESSION_WORKER_ID: fixture-compression
+          MEDIA_RECOVERY_REMOTE_WORKER_ID: fixture-processing
           MYSQL_ROOT_PASSWORD: disposable-test-only
           MYSQL_PASSWORD: disposable-test-only
           JWT_ACCESS_SECRET: disposable-fixture-only-no-real-data-allowed
@@ -58,7 +64,7 @@ jobs:
         run: |
           docker compose config -q
           bash ops/media/check.sh
-          bun test --isolate --timeout 30000 ./ops/media/edge.test.mjs
+          python3 ops/media/test_processing_ingress.py
           bash -n ops/release/deploy.sh
           python3 ops/release/test_release.py
   check:

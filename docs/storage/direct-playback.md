@@ -1,25 +1,12 @@
 # Direct S3 playback
 
-Only already-authorized private videos may use presigned GETs. Never provide them to shares. The proxy remains the fallback. Set these in the backend environment, not just the Compose `.env` file:
+An authorized video preview token can include a direct S3 URL. Each preview, public download, thumbnail and rendition capability is checked against the owner's current file and permissions. Authorization can also issue a bodyless redirect to a fresh signed object URL. An expired or revoked application capability cannot mint another URL. Previously issued S3 URLs remain valid until their own expiry.
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `S3_DIRECT_PLAYBACK_ENABLED` | `true` | Enabled by default for registered HTTPS endpoints. Set `false` to force the proxy. |
-| `S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST` | empty | Optional restriction. When empty, trust only the current owner’s registered HTTPS endpoint and bucket host. Otherwise use comma-separated, explicit HTTPS origins trusted for signed playback URLs, for example `https://s3.us-east-1.amazonaws.com,https://s3.example.com`. Wildcards, paths, query strings, fragments and URL credentials are rejected. If any non-empty entry is malformed or not HTTPS, direct playback is disabled. |
-| `S3_DIRECT_PLAYBACK_TTL_SECONDS` | `300` | Signed URL lifetime in seconds. Must be a positive integer. Values above the hard cap of `900` seconds (15 minutes) are clamped to `900`. Malformed or non-positive values disable direct playback. |
+| Setting | Behavior |
+| --- | --- |
+| `S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST` | Optional list of HTTPS origins allowed for the video token's direct URL. The registered HTTPS endpoint is used by default. Bucket subdomains are allowed with the same port. |
+| `S3_DIRECT_PLAYBACK_TTL_SECONDS` | Defaults to 300 and is capped at 900 for that URL. Original redirects last at most 60 seconds. Private artifact redirects last at most 45 seconds. |
 
-Allow only trusted public provider origins. Both the configured endpoint and the signed URL must match; virtual-hosted buckets can prepend their own name to the trusted host. Exclude private endpoints and incompatible providers.
+Give storage its own origin. Support GET, HEAD, browser CORS and byte ranges for seeking. Avoid forwarding cookies, authorization headers, application tokens or the page referrer. Keep redirect responses and object URLs out of caches and logs. Refresh a failed capability through the API after reauthorization. Incompatible providers fail explicitly.
 
-## Rollout and verification
-
-1. Automatic playback prefers direct S3; on playback error the player falls back to available HLS or the authenticated original. Explicit bandwidth preferences are respected.
-2. Verify CORS on the bucket/provider permits `GET`/`HEAD` with `Range`, and that range requests return `206`/`Content-Range` with the expected video `Content-Type`. A provider that ignores `Range` or returns an incompatible MIME type must remain on the proxy path.
-3. Confirm a short expiry and that seeking after expiry requests a fresh URL without silently renewing revoked access. Revoking access stops new URLs immediately; existing signed URLs are bounded by the configured short TTL.
-4. To roll back, set `S3_DIRECT_PLAYBACK_ENABLED` to `false` and restart/redeploy the backend. Clients receive `undefined` and continue through the proxy stream; originals and derivatives are unaffected.
-
-Backend tests:
-
-```bash
-cd 9drive/backend
-../scripts/safe-check.sh bun run test -- tests/direct-playback.test.ts
-```
+See [preview delivery](../media/playback.md) for segmented playback and restrictions.

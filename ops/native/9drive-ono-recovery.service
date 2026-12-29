@@ -1,0 +1,26 @@
+[Unit]
+Description=9Drive trusted external recovery renderer and verifier
+Wants=9drive-ono-recovery-tunnel.service
+After=9drive-ono-recovery-tunnel.service
+
+[Service]
+WorkingDirectory=%h/.local/share/9drive/ono-external/recovery-current
+Environment=MEDIA_RECOVERY_REMOTE_TOKEN_FILE=%h/.local/share/9drive/ono-external/secrets/processing.token
+Environment=MEDIA_RECOVERY_DIRECTORY=%h/.local/share/9drive/ono-external/recovery
+Environment=MEDIA_RECOVERY_REMOTE_URL=https://127.0.0.1:19417
+Environment=NODE_EXTRA_CA_CERTS=%h/.local/share/9drive/ono-external/recovery.crt
+Environment=PATH=/usr/bin:/bin
+ExecStart=%h/.local/share/mise/installs/bun/1.5.0/bin/bun src/recovery-direct-worker.ts
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=true
+MemoryHigh=1536M
+MemoryMax=2G
+MemorySwapMax=0
+TasksMax=128
+CPUQuota=180%
+
+[Install]
+WantedBy=default.target

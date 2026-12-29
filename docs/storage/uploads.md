@@ -1,18 +1,19 @@
-# Upload limits and cleanup
+# Direct uploads and cleanup
 
-Apply Prisma migrations before starting the backend. Cancellation requires the indexed `cancel_requested_at` column.
+The browser and API-key clients upload every file through signed HTTPS S3 multipart operations, including single-part files. The default file limit is 10 GiB (`10737418240` bytes). Set `client_max_body_size 1m` on both [frontend](../../9drive/frontend/nginx.conf) and [host](../../nginx/9drive.conf.example) proxies. Only JSON control requests go to the application. Never increase an ingress limit to accommodate a file.
 
-## Proxy settings
+## Required storage behavior
 
-- Set the request ceiling to `MAX_UPLOAD_BYTES + 1 MiB` in the backend and both nginx layers ([frontend](../../9drive/frontend/nginx.conf), [host](../../nginx/9drive.conf.example)). For the default 10 GiB file limit (`10737418240` bytes) use `client_max_body_size 10241m;`. `10G` leaves no room for multipart headers. Existing environment files and deployed nginx configuration must be updated separately; reload all layers after changes.
-- The ceiling covers the **whole form**, not each file. Use resumable uploads for larger batches. A proxy HTML 413 indicates an upstream limit; the API returns `UPLOAD_TOO_LARGE` for oversized declared or streamed bodies.
-- Keep `proxy_request_buffering off;` and `proxy_buffering off;` throughout. Allow 60s for proxy connection and 3600s for inactivity. The backend caps total request and idle time at one hour, headers at 66s and keep-alive at 65s.
+- Use an HTTPS S3 endpoint on its own origin. Permit browser GET, HEAD and PUT from the explicit application origin. Permit `Range`, `Content-Type` and `x-amz-checksum-sha256` as appropriate, and expose ETag, Content-Range, Content-Length and the checksum. Preserve the signed authority, content length, path and query parameters.
+- Support multipart initiation, part listing, completion, abort, conditional reads and writes, strong ETags, and metadata operations. A missing checksum response requires independent whole-object verification by the authorized worker. A mismatching reported checksum fails the transfer. An ETag identifies a generation and never substitutes for a file digest.
+- Follow the [resumable API](../../9drive/README.md). A client persists the acknowledged offset and reacquires the next ticket after a retry or expiry. Send the signed request headers directly to storage. Never forward application cookies, API keys or bearer tokens.
+- Explicit signing or capability failures require a compatible account or corrected bucket policy. An offline verification worker leaves the file pending. The API never reads an object to unblock a job.
 
 ## Incomplete S3 multipart uploads
 
-Uploads over 16 MiB use multipart. Browser checkpoints expire after 24 hours. Every 15 minutes the backend tries to abort up to 25 sessions idle for 48 hours. Keep bucket credentials valid until it releases quota reservations. Investigate `multipart_expiry_failed` and `multipart_expiry_unavailable` without logging credentials or upload URLs.
+Browser checkpoints expire after 24 hours. Every 15 minutes the backend tries to abort up to 25 sessions idle for 48 hours. Keep bucket credentials valid until it releases quota reservations. Investigate `multipart_expiry_failed` and `multipart_expiry_unavailable` without logging credentials or upload URLs.
 
-Provider parts can still incur charges after outages or failed cleanup. Add a lifecycle rule scoped to the actual prefix. Choose a duration longer than 48 hours **and** the longest active upload, measured from initiation, not the last part. Do not add object `Expiration`: it can delete completed files.
+Provider parts can still incur charges after outages or failed cleanup. Add a lifecycle rule scoped to the actual prefix. Choose a duration longer than 48 hours **and** the longest active upload, measured from initiation, not the last part. Object expiration at the source prefix can delete completed files. Keep temporary ZIP expiration isolated to `.9drive-private/archives/`.
 
 ```json
 {
@@ -27,7 +28,7 @@ Provider parts can still incur charges after outages or failed cleanup. Add a li
 }
 ```
 
-`put-bucket-lifecycle-configuration` **replaces every rule**. Inspect and merge existing rules first. Verify the result and outstanding uploads:
+`put-bucket-lifecycle-configuration` **replaces every rule**. Inspect and merge existing rules first. Use read-only inventory for operations on an authorized bucket.
 
 ```sh
 aws s3api get-bucket-lifecycle-configuration --bucket YOUR_BUCKET

@@ -21,7 +21,7 @@ function fail(message) {
 function composeJson(args, envFile) {
   let output
   // Exercise fixture defaults, not deployment overrides from the caller's shell.
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...args.env }
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: "unix:///nonexistent/9drive-check.sock", ...args.env }
   try {
     output = execFileSync('docker', [
       'compose', '--project-directory', args.projectDir, '--env-file', envFile,
@@ -52,104 +52,74 @@ function checkVolume(service, source, target, readOnly, label) {
   }
 }
 
-function checkWorkerMounts(worker, family, label) {
-  const mounts = worker.volumes ?? []
-  const scratch = '/var/lib/9drive/scratch'
-  const temporary = worker.environment?.TMPDIR === '/tmp' && worker.tmpfs?.some(item => item.startsWith('/tmp:'))
-  if (mounts.length !== (temporary ? 1 : 2) || mounts.some(item => item.type !== 'volume')) {
-    fail(`${label} unexpected ${family} worker mounts`)
+const coordinators = ['rendition-image-worker', 'rendition-video-worker', 'recovery-coordinator']
+const executors = ['media-worker', 'compression-worker', 'processing-worker', 'recovery-worker']
+
+function checkRenderer(worker, label) {
+  if (!worker?.read_only || worker.user !== '10001:10001' || !worker.cap_drop?.includes('ALL') ||
+      !worker.security_opt?.includes('no-new-privileges:true') || !worker.cpus || !worker.mem_limit ||
+      !(worker.pids_limit || worker.deploy?.resources?.limits?.pids) || worker.ports?.length) {
+    fail(`${label} needs a bounded, read-only, non-root worker`)
   }
-  checkVolume(worker, `${family}_secrets`, `/var/lib/9drive/${family}-secrets`, true, label)
-  if (!temporary) checkVolume(worker, `${family}_scratch`, scratch, false, label)
+  if (Object.keys(worker.environment ?? {}).some(key => /^(DATABASE_URL|MYSQL_|JWT_|TOKEN_ENCRYPTION_KEY|AWS_)/.test(key))) {
+    fail(`${label} must not have database, application or storage credentials`)
+  }
 }
 
-function validateConfig(config, label, { expectMediaWorker = true, thumbnailSwitches } = {}) {
-  const services = config.services ?? {}
-  const backend = services.backend
-  const worker = services['media-worker']
-  if (!backend) fail(`${label} is missing backend`)
-  if (expectMediaWorker) {
-    if (!worker) fail(`${label} is missing default-on media-worker`)
-    if (worker.profiles) fail(`${label} media-worker must not be profile-gated`)
-    if (worker.build?.args?.AI_ENABLED !== 'false' && worker.build?.args?.AI_ENABLED !== false) {
-      fail(`${label} media-worker must build independently of AI`)
-    }
-    if (worker.ports?.length) fail(`${label} media-worker must not publish ports`)
-    if (!worker.depends_on?.backend) fail(`${label} media-worker must wait for backend`)
-    const limits = worker.deploy?.resources?.limits ?? {}
-    const cpus = Number(limits.cpus ?? worker.cpus ?? 0)
-    const memory = limits.memory ?? worker.mem_limit
-    const pids = limits.pids ?? worker.pids_limit
-    if (!(cpus > 0) || !memory || !pids) fail(`${label} media-worker is missing resource limits`)
-    if (worker.user !== '10001:10001') fail(`${label} media-worker must run unprivileged`)
-    if (worker.read_only !== true) fail(`${label} media-worker must use a read-only rootfs`)
-    if (!(worker.cap_drop ?? []).some(value => String(value).toUpperCase() === 'ALL')) {
-      fail(`${label} media-worker must drop all capabilities`)
-    }
-    if (worker.environment?.MEDIA_API_URL !== 'http://backend:4000/worker/v2/media') fail(`${label} media-worker needs the v2 media URL`)
-    if (worker.environment?.MEDIA_WORKER_TOKEN) fail(`${label} must not inline MEDIA_WORKER_TOKEN`)
-    checkVolume(worker, 'media_secrets', '/var/lib/9drive/media-secrets', true, `${label} media-worker`)
-    if ((worker.volumes ?? []).some(item => (item.source ?? '') === 'media_outputs')) {
-      fail(`${label} media-worker must not mount media_outputs`)
-    }
-    if (worker.volumes?.some(item => typeof item === 'object' && String(item.target).startsWith('/app'))) {
-      fail(`${label} media-worker must not mount app code`)
+function validateConfig(config, label, { e2e, thumbnailSwitches }) {
+  const { services } = config
+  const { backend } = services
+  const coordinator = services['recovery-coordinator']
+  for (const svc of [backend, coordinator]) {
+    if (!svc?.environment?.TRUSTED_COMPRESSION_WORKER_ID ||
+        !svc.environment.MEDIA_RECOVERY_REMOTE_WORKER_ID || svc.environment.MEDIA_RECOVERY_ENABLED !== 'true' ||
+        svc.environment.MEDIA_RECOVERY_REMOTE_TASKS !== 'image.recovery,video.recovery') {
+      fail(`${label} is missing the direct worker pins`)
     }
   }
-  if (backend.environment?.MEDIA_WORKER_TOKEN) fail(`${label} must not inline MEDIA_WORKER_TOKEN`)
-  if (backend.environment?.THUMBNAIL_CACHE_DIR) fail(`${label} still sets THUMBNAIL_CACHE_DIR`)
-  if (!backend.environment?.MEDIA_OUTPUT_DIR) fail(`${label} backend is missing MEDIA_OUTPUT_DIR`)
-  if (expectMediaWorker) {
-    const compressor = services['compression-worker']
-    if (!compressor || compressor.profiles || compressor.ports?.length || compressor.user !== '10001:10001' ||
-        !compressor.read_only || !compressor.cap_drop?.includes('ALL') || !compressor.deploy?.resources?.limits?.pids || !compressor.mem_limit ||
-        !compressor.depends_on?.backend ||
-        compressor.environment?.COMPRESSION_VIDEO_ENABLED !== 'false' || compressor.environment?.COMPRESSION_IMAGE_ENABLED !== 'true') {
-      fail(`${label} needs an isolated, limited, image-only default compression worker`)
+  if (coordinator.ports?.length || !coordinator.entrypoint?.join(' ').includes('recovery-direct-coordinator.ts')) {
+    fail(`${label} must keep the coordinator private`)
+  }
+  if (e2e) {
+    if (!config.networks.default?.internal || !services['worker-seed']) fail(`${label} must be an isolated fixture`)
+    for (const name of executors) checkRenderer(services[name], name)
+    if (services['second-seed']) {
+      for (const name of ['processing', 'thumbnail', 'recovery']) {
+        const svc = services[`second-${name}`]
+        checkRenderer(svc, name)
+        checkVolume(svc, `second_${name}`, '/token', true, label)
+      }
+      if (!services['second-processing'].environment.WORKER_TASKS.includes('ai.preview') ||
+          services['second-coordinator'].environment.MEDIA_RECOVERY_REMOTE_WORKER_ID === coordinator.environment.MEDIA_RECOVERY_REMOTE_WORKER_ID) {
+        fail('second owner requires separate pins and AI preview dispatch')
+      }
     }
-    const coreImage = worker.image ?? `${config.name}-media-worker`
-    if (compressor.build || compressor.image !== coreImage || compressor.pull_policy !== 'never') {
-      fail(`${label} compression worker must use the local core image`)
+  } else {
+    if (backend.environment.WORKER_MODE !== 'external-only' || executors.some(name => name in services) ||
+        Object.values(services).some(svc => svc.build?.dockerfile?.includes('workers/Dockerfile'))) {
+      fail(`${label} must not run local media executors`)
     }
-    if (compressor.environment?.COMPRESSION_WORKER_TOKEN || backend.environment?.COMPRESSION_WORKER_TOKEN) fail(`${label} exposes credentials to compression`)
-    checkVolume(backend, 'compression_secrets', '/var/lib/9drive/compression-secrets', false, `${label} backend`)
-    checkWorkerMounts(compressor, 'compression', label)
-    if (compressor.environment?.COMPRESSION_API_URL !== 'http://backend:4000/worker/v2/compression') fail(`${label} compressor needs the v2 URL`)
-    const processing = services['processing-worker']
-    if (!processing || processing.profiles || processing.ports?.length || processing.user !== '10001:10001' ||
-        !processing.read_only || !processing.cap_drop?.includes('ALL') || !processing.depends_on?.backend ||
-        !processing.deploy?.resources?.limits?.pids || !processing.mem_limit ||
-        processing.build?.target !== 'processing' ||
-        processing.environment?.WORKER_URL !== 'http://backend:4000/worker/v2/processing' ||
-        !processing.environment?.WORKER_TOKEN_FILE || !backend.environment?.PROCESSING_WORKER_TOKEN_FILE ||
-        processing.environment?.WORKER_TOKEN || backend.environment?.PROCESSING_WORKER_TOKEN) {
-      fail(`${label} needs an isolated managed v2 processing worker`)
+    if (!coordinator.read_only || coordinator.network_mode !== 'host' ||
+        !coordinator.environment.DATABASE_URL.endsWith('?socket=/var/run/mysqld/mysqld.sock')) {
+      fail(`${label} must use the loopback TLS coordinator and MySQL socket`)
     }
-    checkVolume(backend, 'processing_secrets', '/var/lib/9drive/processing-secrets', false, `${label} backend`)
-    checkWorkerMounts(processing, 'processing', label)
-    if (services.frontend && !services.frontend.depends_on?.['processing-worker']) fail(`${label} frontend must start processing-worker`)
-    if (!backend.environment?.MEDIA_WORKER_TOKEN_FILE) fail(`${label} backend is missing MEDIA_WORKER_TOKEN_FILE`)
-    checkVolume(backend, 'media_secrets', '/var/lib/9drive/media-secrets', false, `${label} backend`)
-    checkVolume(backend, 'media_outputs', '/var/lib/9drive/media', false, `${label} backend`)
-    if ((config.volumes ?? {}).thumbnail_cache) fail(`${label} still defines thumbnail_cache`)
-    if (!config.volumes?.media_secrets || !config.volumes?.media_outputs) {
-      fail(`${label} is missing media volumes`)
+    checkVolume(services.mysql, 'mysql_socket', '/var/run/mysqld', false, label)
+    checkVolume(coordinator, 'mysql_socket', '/var/run/mysqld', true, label)
+    if (!coordinator.volumes.some(v => v.target === '/coordinator' && v.read_only && v.type === 'bind' && !v.bind?.create_host_path)) {
+      fail(`${label} requires a protected TLS directory`)
     }
-    if (services.frontend && !services.frontend.depends_on?.['media-worker']) {
-      fail(`${label} frontend must start the default media-worker`)
+    for (const name of ['backend', ...coordinators]) {
+      const svc = services[name]
+      if (svc?.secrets?.length || Object.keys(svc?.environment ?? {}).some(key => /WORKER_TOKEN|SCRATCH_BYTES|RENDERER/.test(key))) {
+        fail(`${label} cannot contain worker tokens or renderer settings`)
+      }
     }
   }
   if (thumbnailSwitches) {
-    if (!services.frontend) fail(`${label} is missing frontend`)
-    const revalidation = backend.environment?.THUMBNAIL_REVALIDATION
     const reuse = services.frontend.build?.args?.VITE_THUMBNAIL_REUSE
-    if (revalidation === undefined) fail(`${label} backend is missing THUMBNAIL_REVALIDATION`)
     if (reuse === undefined) fail(`${label} frontend build is missing VITE_THUMBNAIL_REUSE`)
-    if (String(revalidation) !== String(thumbnailSwitches.revalidation)) {
-      fail(`${label} THUMBNAIL_REVALIDATION does not match its independent switch`)
-    }
     if (String(reuse) !== String(thumbnailSwitches.reuse)) {
-      fail(`${label} VITE_THUMBNAIL_REUSE does not match its independent switch`)
+      fail(`${label} VITE_THUMBNAIL_REUSE does not match the expected build option`)
     }
   }
 }
@@ -163,13 +133,15 @@ function runSourceChecks() {
 
   for (const rel of ['.env.example', '9drive/.env.docker.example']) {
     const text = readFileSync(path.join(root, rel), 'utf8')
-    if (!/^VITE_THUMBNAIL_REUSE=true$/m.test(text) || !/^THUMBNAIL_REVALIDATION=true$/m.test(text)) {
-      fail(`${rel} is missing default-on thumbnail switches`)
+    if (!/^VITE_THUMBNAIL_REUSE=true$/m.test(text)) {
+      fail(`${rel} is missing default-on thumbnail reuse`)
     }
   }
 
-  for (const rel of ['9drive/frontend/nginx.conf', 'nginx/9drive.conf.example']) {
+  for (const rel of ['9drive/frontend/nginx.conf', 'nginx/9drive.conf.example', 'ops/colab/nginx-worker.conf.example']) {
     const text = readFileSync(path.join(root, rel), 'utf8').replace(/#[^\n]*/g, '')
+    const limits = [...text.matchAll(/\bclient_max_body_size\s+([^;]+);/g)]
+    if (limits.length !== 1 || limits[0][1] !== '1m') fail(`${rel} must use one metadata limit`)
     if (/\bproxy_store\b/.test(text) || /\bproxy_cache_path\b/.test(text)) {
       fail(`${rel} must not configure shared proxy caching`)
     }
@@ -198,47 +170,14 @@ function runSourceChecks() {
   }
 }
 
-function runTokenChecks() {
-  const helper = path.join(root, '9drive/backend/docker/worker-token.cjs')
-  const dir = mkdtempSync(path.join(temp, 'token-'))
-  const tokenFile = path.join(dir, 'nested', 'token')
-  const run = (args, options = {}) => execFileSync(process.execPath, [helper, ...args], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options,
-  })
-  const first = run(['ensure', tokenFile]).trim()
-  if (first) fail('token helper printed the credential')
-  const token = readFileSync(tokenFile, 'utf8').trim()
-  if (!/^[0-9a-f]{64}$/.test(token)) fail('generated media token is not 256-bit hex')
-  const before = token
-  run(['ensure', tokenFile])
-  if (readFileSync(tokenFile, 'utf8').trim() !== before) fail('media token changed on repeat ensure')
-  run(['check', tokenFile])
-  const bad = path.join(dir, 'bad-token')
-  writeFileSync(bad, 'too-short\n')
-  let rejected = false
-  try { run(['check', bad]) } catch { rejected = true }
-  if (!rejected) fail('token helper accepted a weak credential')
-  const entrypoint = path.join(root, '9drive/backend/docker/backend-entrypoint.sh')
-  const env = { ...process.env, MEDIA_WORKER_TOKEN_FILE: tokenFile, COMPRESSION_WORKER_TOKEN_FILE: path.join(dir, 'compression','token'), WORKER_TOKEN_HELPER: helper }
-  const seen = execFileSync('sh', [entrypoint, 'sh', '-c', 'printf %s "${MEDIA_WORKER_TOKEN:-}"'], {
-    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  if (seen !== before) fail('backend wrapper did not load MEDIA_WORKER_TOKEN before exec')
-  const workerEntrypoint = path.join(root, '9drive/backend/docker/media-worker-entrypoint.sh')
-  const workerSeen = execFileSync('sh', [workerEntrypoint, 'sh', '-c', 'printf %s "${MEDIA_WORKER_TOKEN:-}"'], {
-    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  const compressionEntry = path.join(root, '9drive/backend/docker/compression-worker-entrypoint.sh')
-  const separate = execFileSync('sh', [compressionEntry, 'sh', '-c', 'printf %s "${COMPRESSION_WORKER_TOKEN:-}"'], { env, encoding: 'utf8' })
-  if (!/^[0-9a-f]{64}$/.test(separate) || separate === workerSeen) fail('compressor must have a separate credential')
-  if (workerSeen !== before) fail('media worker wrapper did not load MEDIA_WORKER_TOKEN before exec')
-  return true
-}
-
 try {
   mkdirSync(temp, { recursive: true })
   const envFile = path.join(temp, 'fixture.env')
   writeFileSync(envFile, [
+    'TRUSTED_COMPRESSION_WORKER_ID=fixture-compression',
+    'MEDIA_RECOVERY_REMOTE_WORKER_ID=fixture-processing',
+    ...['THUMBNAIL','PROCESSING','RECOVERY'].map(name => `SECOND_${name}_ID=${randomBytes(16).toString('hex')}`),
+    ...['THUMBNAIL','COMPRESSION','PROCESSING','RECOVERY'].map(name => `FIXTURE_${name}_ID=${randomBytes(16).toString('hex')}`),
     `MYSQL_ROOT_PASSWORD=${randomBytes(16).toString('hex')}`,
     `MYSQL_PASSWORD=${randomBytes(16).toString('hex')}`,
     `JWT_ACCESS_SECRET=${randomBytes(32).toString('hex')}`,
@@ -247,11 +186,10 @@ try {
 
   const appDir = path.join(root, '9drive')
   const switchCases = [
-    { label: 'AI=false defaults', env: { AI_ENABLED: 'false' }, revalidation: 'true', reuse: 'true' },
-    { label: 'AI=true defaults', env: { AI_ENABLED: 'true' }, revalidation: 'true', reuse: 'true' },
-    { label: 'client reuse off', env: { AI_ENABLED: 'false', VITE_THUMBNAIL_REUSE: 'false' }, revalidation: 'true', reuse: 'false' },
-    { label: 'server revalidation off', env: { AI_ENABLED: 'false', THUMBNAIL_REVALIDATION: 'false' }, revalidation: 'false', reuse: 'true' },
-    { label: 'both off with AI', env: { AI_ENABLED: 'true', VITE_THUMBNAIL_REUSE: 'false', THUMBNAIL_REVALIDATION: 'false' }, revalidation: 'false', reuse: 'false' },
+    { label: 'AI=false defaults', env: { AI_ENABLED: 'false' }, reuse: 'true' },
+    { label: 'AI=true defaults', env: { AI_ENABLED: 'true' }, reuse: 'true' },
+    { label: 'client reuse off', env: { AI_ENABLED: 'false', VITE_THUMBNAIL_REUSE: 'false' }, reuse: 'false' },
+    { label: 'client reuse off with AI', env: { AI_ENABLED: 'true', VITE_THUMBNAIL_REUSE: 'false' }, reuse: 'false' },
   ]
   const e2eDir = path.join(appDir, 'e2e')
   for (const [variant, projectDir, files] of [
@@ -259,26 +197,23 @@ try {
     ['standalone', appDir, ['docker-compose.yml']],
     ['e2e core', e2eDir, ['compose.yaml']],
     ['e2e AI', e2eDir, ['compose.yaml', 'compose.ai.yaml']],
+    ['e2e media', e2eDir, ['compose.yaml', 'compose.media.yaml']],
+    ['e2e vector', e2eDir, ['compose.yaml', 'compose.ai.yaml', 'compose.vector.yaml']],
+    ['e2e people', e2eDir, ['compose.yaml', 'compose.ai.yaml', 'compose.vector.yaml', 'compose.people.yaml']],
   ]) {
     for (const testCase of switchCases) {
       const label = `${variant} ${testCase.label}`
       const config = composeJson({ label, projectDir, files, env: testCase.env }, envFile)
       validateConfig(config, label, {
-        thumbnailSwitches: { revalidation: testCase.revalidation, reuse: testCase.reuse },
+        e2e: projectDir === e2eDir,
+        thumbnailSwitches: { reuse: testCase.reuse },
       })
       if (projectDir === e2eDir) continue
       // An inherited relative build context must still resolve inside the pinned app.
       const { services } = config
-      for (const name of ['frontend', 'backend', 'media-worker']) {
+      for (const name of ['frontend', 'backend', ...coordinators]) {
         const expected = path.join(appDir, name === 'frontend' ? 'frontend' : 'backend')
         if (services[name]?.build?.context !== expected) fail(`${label} wrong build context for ${name}`)
-      }
-      const sharedImage = `${config.name}-media-worker`
-      for (const name of ['media-worker', 'compression-worker', 'rendition-image-worker', 'rendition-video-worker']) {
-        const worker = services[name]
-        if (worker?.image !== sharedImage || worker.pull_policy !== 'never' || (name !== 'media-worker' && worker.build)) {
-          fail(`${label} ${name} must reuse the single local core worker build`)
-        }
       }
       for (const name of ['backend', 'frontend']) {
         if (services[name].healthcheck.start_interval !== '1s' || !services[name].healthcheck.start_period) {
@@ -304,8 +239,15 @@ try {
       redis.services.backend.environment.AI_REDIS_HOST !== 'ai-redis') fail('invalid private Redis overlay')
 
   runSourceChecks()
-  runTokenChecks()
-  process.stdout.write('OK: media packaging core/AI, worker limits, token bootstrap, thumbnail switches and private-media proxy/PWA checks\n')
+  const external = composeJson({ label: 'external', projectDir: path.join(appDir, 'workers'),
+    files: ['compose.example.yml', 'compose.budget.yml'] }, envFile)
+  for (const name of ['thumbnail', 'processing', 'compression', 'recovery']) {
+    const svc = external.services[`worker-${name}`]
+    checkRenderer(svc, name)
+    if (svc.build?.target !== (name === 'recovery' ? 'recovery-direct' : name) ||
+        svc.secrets?.length !== 1) fail(`invalid external worker packaging for ${name}`)
+  }
+  process.stdout.write('OK: media packaging core/AI, direct worker isolation, ingress limits, thumbnail reuse and private-media proxy/PWA checks\n')
 } catch (error) {
   if (!process.exitCode) {
     process.stderr.write(`media packaging check error: ${error && error.message ? error.message : 'unknown'}\n`)

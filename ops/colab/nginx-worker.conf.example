@@ -12,6 +12,8 @@ server {
   proxy_http_version 1.1;
   proxy_request_buffering off;
   proxy_buffering off;
+  proxy_cache off;
+  client_max_body_size 1m;
   proxy_send_timeout 3600s;
   client_body_timeout 300s;
   proxy_read_timeout 3600s;
@@ -24,15 +26,12 @@ server {
     proxy_pass http://127.0.0.1:9410/worker/v2/ai/;
   }
   location /api/worker/v2/media/ {
-    client_max_body_size 32m;
     proxy_pass http://127.0.0.1:9410/worker/v2/media/;
   }
   location /api/worker/v2/compression/ {
-    client_max_body_size 5121m;
     proxy_pass http://127.0.0.1:9410/worker/v2/compression/;
   }
   location /api/worker/v2/processing/ {
-    client_max_body_size 16g;
     proxy_pass http://127.0.0.1:9410/worker/v2/processing/;
   }
   location / { return 404; }

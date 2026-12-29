@@ -10,14 +10,14 @@ import sys
 
 SCRIPT = Path(__file__).with_name('deploy.sh')
 NAME = 'fixture'
-IDS = dict(mysql='0' * 64, backend='1' * 64, frontend='2' * 64, media_worker='3' * 64,
-            compression_worker='4' * 64, processing_worker='5' * 64, rendition_image_worker='6' * 64, rendition_video_worker='7' * 64)
-OLD = dict(backend='sha256:' + 'a' * 64, frontend='sha256:' + 'b' * 64,
-           media_worker='sha256:' + 'e' * 64, compression_worker='sha256:' + '9' * 64, processing_worker='sha256:' + '8' * 64)
-NEW = dict(backend='sha256:' + 'c' * 64, frontend='sha256:' + 'd' * 64,
-           media_worker='sha256:' + 'f' * 64, compression_worker='sha256:' + 'f' * 64, processing_worker='sha256:' + '7' * 64)
-OLD.update(rendition_image_worker=OLD['media_worker'], rendition_video_worker=OLD['media_worker'])
-NEW.update(rendition_image_worker=NEW['media_worker'], rendition_video_worker=NEW['media_worker'])
+COORDINATORS = ['rendition-image-worker', 'rendition-video-worker', 'recovery-coordinator']
+SERVICES = ['backend', *COORDINATORS, 'frontend']
+IDS = {name.replace('-', '_'): str(i) * 64 for i, name in enumerate(['mysql', *SERVICES])}
+OLD = dict(backend='sha256:' + 'a' * 64, frontend='sha256:' + 'b' * 64)
+NEW = dict(backend='sha256:' + 'c' * 64, frontend='sha256:' + 'd' * 64)
+for service in COORDINATORS:
+    OLD[service.replace('-', '_')] = 'sha256:' + 'e' * 64
+    NEW[service.replace('-', '_')] = 'sha256:' + 'f' * 64
 
 
 def fake_command():
@@ -59,16 +59,14 @@ def fake_command():
             elif opts[0] == 'port':
                 assert opts[1:] in (['backend', '4000'], ['frontend', '80'])
                 print('127.0.0.1:' + ('4000' if opts[1] == 'backend' else '5173'))
-            elif opts[:4] == ['build', 'backend', 'frontend', 'media-worker']:
-                assert opts[4:] == ([] if db['mode'] == 'external-only' else ['processing-worker'])
+            elif opts == ['build', 'backend', 'frontend', 'rendition-image-worker']:
                 log(directory, 'build')
                 assert override.name == 'candidate.yml'
                 if case == 'build_failure':
                     return 1
-                assert images['media_worker'] == images['compression_worker']
+                assert set(images) == set(NEW)
+                assert len({images[name.replace('-', '_')] for name in COORDINATORS}) == 1
                 for key, image in NEW.items():
-                    if key == 'processing_worker' and db['mode'] == 'external-only':
-                        continue
                     if case in ('unchanged', 'config_change') or (case == 'frontend_only' and key != 'frontend'):
                         image = db['images'][key]
                     db['tags'][images[key]] = image
@@ -82,53 +80,44 @@ def fake_command():
                 log(directory, f'up {release} {service}')
                 if service == 'backend':
                     db['running_mode'] = (db['old_mode'] if release == 'rollback' else db['mode'])
-                    if release == 'rollback':
-                        assert f"WORKER_MODE: {db['old_mode']}" in override.read_text()
-                if release == 'rollback' and service == 'backend' and case == 'legacy_ready_failure':
-                    assert '/health' in override.read_text()
-                if release == 'rollback' and service == 'processing-worker':
-                    assert 'old-processing-worker $$WORKER_TASKS' in override.read_text()
-                if release == 'rollback' and service.startswith('rendition-'):
+                if release == 'rollback' and service in COORDINATORS:
                     assert f'old-{service}' in override.read_text()
                 if release == 'rollback' and service == 'backend' and case == 'rollback_failure':
                     return 1
-                if release == 'rollback' and service == 'media-worker' and case == 'worker_rollback_failure':
-                    return 1
-                if release == 'rollback' and service == 'compression-worker' and case == 'compression_worker_rollback_failure':
+                if release == 'rollback' and service == 'recovery-coordinator' and case == 'recovery_rollback_failure':
                     return 1
                 db['images'][key] = db['tags'][images[key]]
                 db['containers'][key] = IDS[key]
                 db_file.write_text(json.dumps(db))
-                if release == 'candidate' and service == 'media-worker' and case == 'worker_failure':
+                if release == 'candidate' and case == f'{service}_failure' and service in COORDINATORS:
                     return 1
-                if release == 'candidate' and service == 'compression-worker' and case == 'compression_worker_failure':
+                if release == 'candidate' and service == 'frontend' and case in ('partial_up_failure', 'recovery_rollback_failure'):
                     return 1
-                if release == 'candidate' and service == 'processing-worker' and case == 'processing_worker_failure':
-                    return 1
-                if release == 'candidate' and service == 'frontend' and case in (
-                    'partial_up_failure', 'worker_rollback_failure', 'compression_worker_rollback_failure'
-                ):
-                    return 1  # simulates a daemon failure after replacing a container
-            elif opts[0] == 'rm':
-                assert opts[:3] == ['rm', '--stop', '--force'] and opts[3] in ('media-worker', 'compression-worker', 'processing-worker', 'rendition-image-worker', 'rendition-video-worker'), opts
-                service = opts[3]
-                key = service.replace('-', '_')
-                log(directory, f'rm {service}')
-                db['containers'].pop(key, None)
-                db['images'].pop(key, None)
-                db_file.write_text(json.dumps(db))
             else:
                 raise AssertionError(opts)
+        elif args[:3] == ['ps', '--all', '--quiet']:
+            assert args[3:6] == ['--filter', 'label=com.docker.compose.project=fixture', '--filter']
+            assert args[6].startswith('label=com.docker.compose.service=')
+            if case == 'inspect_error':
+                return 1
+            if case == 'orphan' and args[6].endswith('compression-worker'):
+                print('9' * 64)
+        elif args[:3] == ['image', 'inspect', '--format'] and 'io.9drive.control-plane' in args[3]:
+            if ((case == 'old_relay' and args[-1] in OLD.values()) or
+                    (case == 'candidate_relay' and args[-1] in NEW.values())):
+                print('<no value>')
+            else:
+                print('direct-s3-v1')
         elif args[:3] == ['inspect', '--type', 'container']:
             service = next(k for k, v in db['containers'].items() if v == args[-1])
             if args[-2] == '{{json .Config.Env}}':
                 print(json.dumps(['WORKER_MODE=' + db['running_mode']]))
             elif '.Config.Healthcheck.Test' in args[-2]:
-                print(json.dumps(['CMD-SHELL', 'old-healthcheck /health' if case == 'legacy_ready_failure' else 'old-healthcheck /ready']))
+                print(json.dumps(['CMD-SHELL', 'old-healthcheck /ready']))
             elif args[-2] == '{{json .Config.Entrypoint}}{{println}}{{json .Config.Cmd}}':
                 print(json.dumps(['/bin/sh', '-c']))
                 command = 'old-' + service.replace('_', '-')
-                print(json.dumps([command + (' $WORKER_TASKS' if service == 'processing_worker' else '')]))
+                print(json.dumps([command]))
             elif 'config-hash' in args[-2]:
                 print('9drive-release/fixture-' + service + ':last', 'a' * 64)
             elif service == 'mysql':
@@ -155,14 +144,11 @@ def fake_command():
         if url.endswith(':4000/ready'):
             phase = 'new' if db['images']['backend'] == NEW['backend'] else 'old'
             log(directory, f'ready {phase}')
-            if phase == 'old' and case == 'legacy_ready_failure':
+            if phase == 'old' and case == 'missing_ready':
                 status = '404'
-            if phase == 'new' and case in ('legacy_ready_failure', 'rollback_failure'):
+            if phase == 'new' and case in ('ready_failure', 'rollback_failure'):
                 status = '503'
-        elif url.endswith(':4000/health'):
-            log(directory, 'health old')
-            assert db['images']['backend'] == OLD['backend']
-        elif url.endswith((':5173/api/ready', ':5173/api/health')):
+        elif url.endswith(':5173/api/ready'):
             body = '{"status":"ok"}'
             if case == 'proxy_failure' and db['images']['frontend'] == NEW['frontend']:
                 body = '<div id="root"></div>'  # misleading 200 SPA fallback
@@ -240,30 +226,19 @@ class DeployTests(unittest.TestCase):
         return subprocess.check_output(['git', '-C', str(repo), '-c', 'user.name=Release',
                                         '-c', 'user.email=fixture@example.invalid', *args], env=env, text=True)
 
-    def configure(self, case, mysql_health='healthy', with_worker=True, with_compression_worker=True, with_processing_worker=True, mode='hybrid', old_mode='hybrid'):
+    def configure(self, case, mysql_health='healthy', mode='external-only', old_mode='external-only'):
         containers = dict(IDS)
         images = dict(OLD)
-        if case in ('unchanged', 'config_change', 'frontend_only'):
-            images['compression_worker'] = images['media_worker']
-        if not with_worker:
-            containers.pop('media_worker', None)
-            images.pop('media_worker', None)
-        if not with_compression_worker:
-            containers.pop('compression_worker', None)
-            images.pop('compression_worker', None)
-        if not with_processing_worker:
-            containers.pop('processing_worker', None)
-            images.pop('processing_worker', None)
+        if case == 'missing_coordinator':
+            containers.pop('recovery_coordinator')
         (self.base / 'docker.json').write_text(json.dumps(dict(
             case=case, containers=containers, mysql_health=mysql_health, images=images, tags={}, mode=mode, old_mode=old_mode, running_mode=old_mode)))
 
-    def invoke(self, *, sha=None, env_file=None, external=True, confirm=False):
+    def invoke(self, *, sha=None, env_file=None, external=True):
         args = [str(self.deploy / 'ops/release/deploy.sh'), '--project', NAME, '--state-dir', str(self.state),
                 '--env-file', str(env_file or self.env_file), '--expected-sha', sha or self.sha]
         if external:
             args.append('--external-env')
-        if confirm:
-            args.append('--confirm-external-ready')
         return subprocess.run(args, cwd=self.base, env=self.env, capture_output=True, text=True, timeout=30)
 
     def check_images(self, expected):
@@ -283,13 +258,9 @@ class DeployTests(unittest.TestCase):
         run = self.invoke()
         self.assertEqual(run.returncode, 0, run.stderr)
         self.check_images(NEW)
-        self.assertEqual(self.events(), ['ready old', 'frontend old', 'tag ' + OLD['backend'], 'tag ' + OLD['frontend'],
-                                        'tag ' + OLD['media_worker'], 'tag ' + OLD['compression_worker'], 'tag ' + OLD['processing_worker'],
-                                        'tag ' + OLD['rendition_image_worker'], 'tag ' + OLD['rendition_video_worker'],
-                                        'build', 'up candidate backend', 'ready new',
-                                        'up candidate media-worker', 'up candidate compression-worker',
-                                        'up candidate processing-worker', 'up candidate rendition-image-worker', 'up candidate rendition-video-worker', 'up candidate frontend', 'frontend new', 'ready new'])
-        self.assertEqual(list(self.state.iterdir()), [self.state / f'{NAME}.lock'])
+        self.assertEqual(self.ups(), ['up candidate ' + service for service in SERVICES])
+        self.assertLess(self.events().index('ready new'), self.events().index('up candidate rendition-image-worker'))
+        self.assertFalse((self.state / f'{NAME}.pending').exists())
 
     def test_cached_release_still_probes_without_restarting(self):
         self.configure('unchanged')
@@ -318,125 +289,45 @@ class DeployTests(unittest.TestCase):
         self.check_images(OLD)
         self.assertEqual(self.ups(), [])
 
-    def test_new_backend_must_pass_ready_even_if_original_is_legacy(self):
-        self.configure('legacy_ready_failure')
+    def test_backend_readiness_failure_rolls_back_before_other_services(self):
+        self.configure('ready_failure')
         run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('original app images restored', run.stderr)
+        self.assertIn('backend /ready did not return HTTP 200', run.stderr)
         self.assertEqual(self.ups(), ['up candidate backend', 'up rollback backend'])
-        self.assertEqual(self.events().count('health old'), 2)
         self.check_images(OLD)
 
-    def test_frontend_wrong_html_rolls_back_both_images(self):
+    def test_frontend_failure_restores_every_control_service(self):
         self.configure('frontend_failure')
-        run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('frontend smoke failed', run.stderr)
-        self.assertEqual(self.ups(), ['up candidate backend', 'up candidate media-worker',
-                                      'up candidate compression-worker', 'up candidate processing-worker', 'up candidate rendition-image-worker', 'up candidate rendition-video-worker', 'up candidate frontend',
-                                      'up rollback backend', 'up rollback media-worker',
-                                      'up rollback compression-worker', 'up rollback processing-worker', 'up rollback rendition-image-worker', 'up rollback rendition-video-worker', 'up rollback frontend'])
+        self.assertIn('frontend smoke failed', self.invoke().stderr)
+        self.assertEqual(self.ups(), [f'up {phase} {name}' for phase in ('candidate', 'rollback') for name in SERVICES])
         self.check_images(OLD)
 
     def test_proxy_must_serve_readiness_not_spa_fallback(self):
         self.configure('proxy_failure')
-        run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('original app images restored', run.stderr)
+        self.assertIn('final app image or readiness checks failed', self.invoke().stderr)
         self.check_images(OLD)
 
     def test_failed_recreate_may_need_rollback_even_if_it_exits_nonzero(self):
         self.configure('partial_up_failure')
-        run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('frontend recreate failed', run.stderr)
-        self.assertIn('original app images restored', run.stderr)
+        self.assertIn('frontend recreate failed', self.invoke().stderr)
         self.check_images(OLD)
 
-    def test_worker_failure_rolls_back_backend_and_worker(self):
-        self.configure('worker_failure')
-        run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('media-worker recreate failed', run.stderr)
-        self.assertIn('original app images restored', run.stderr)
-        self.assertEqual(self.ups(), ['up candidate backend', 'up candidate media-worker',
-                                      'up rollback backend', 'up rollback media-worker'])
-        self.check_images(OLD)
+    def test_coordinator_failures_restore_touched_services(self):
+        for name in COORDINATORS:
+            with self.subTest(name=name):
+                self.configure(name + '_failure')
+                start = len(self.ups())
+                self.assertIn(name + ' recreate failed', self.invoke().stderr)
+                touched = SERVICES[:SERVICES.index(name) + 1]
+                self.assertEqual(self.ups()[start:], [f'up {phase} {svc}' for phase in ('candidate', 'rollback') for svc in touched])
+                self.check_images(OLD)
 
-    def test_legacy_stack_without_worker_builds_and_removes_worker_on_rollback(self):
-        self.configure('worker_failure', with_worker=False)
-        run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('media-worker recreate failed', run.stderr)
-        self.assertIn('original app images restored', run.stderr)
-        self.assertEqual(self.ups(), ['up candidate backend', 'up candidate media-worker',
-                                      'up rollback backend'])
-        self.assertIn('rm media-worker', self.events())
-        self.check_images({key: value for key, value in OLD.items() if key != 'media_worker'})
-
-    def test_success_upgrades_stack_without_compression_worker(self):
-        self.configure('success', with_compression_worker=False)
-        run = self.invoke()
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.check_images(NEW)
-        self.assertEqual(self.ups(), ['up candidate backend', 'up candidate media-worker',
-                                      'up candidate compression-worker', 'up candidate processing-worker', 'up candidate rendition-image-worker', 'up candidate rendition-video-worker', 'up candidate frontend'])
-        self.assertIn('tag ' + OLD['media_worker'], self.events())
-        self.assertNotIn('tag ' + OLD['compression_worker'], self.events())
-
-    def test_compression_worker_failure_rolls_back_backend_and_both_workers(self):
-        self.configure('compression_worker_failure')
-        run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('compression-worker recreate failed', run.stderr)
-        self.assertIn('original app images restored', run.stderr)
-        self.assertEqual(self.ups(), ['up candidate backend', 'up candidate media-worker',
-                                      'up candidate compression-worker', 'up rollback backend',
-                                      'up rollback media-worker', 'up rollback compression-worker'])
-        self.check_images(OLD)
-
-    def test_new_processing_worker_is_removed_on_failed_rollout(self):
-        self.configure('processing_worker_failure', with_processing_worker=False)
-        run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('processing-worker recreate failed', run.stderr)
-        self.assertIn('rm processing-worker', self.events())
-        self.check_images({key: value for key, value in OLD.items() if key != 'processing_worker'})
-
-    def test_legacy_stack_without_compression_worker_removes_it_on_rollback(self):
-        self.configure('compression_worker_failure', with_compression_worker=False)
-        run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('compression-worker recreate failed', run.stderr)
-        self.assertIn('original app images restored', run.stderr)
-        self.assertEqual(self.ups(), ['up candidate backend', 'up candidate media-worker',
-                                      'up candidate compression-worker', 'up rollback backend',
-                                      'up rollback media-worker'])
-        self.assertIn('rm compression-worker', self.events())
-        self.check_images({key: value for key, value in OLD.items() if key != 'compression_worker'})
-
-    def test_compression_worker_rollback_failure_blocks_another_release(self):
-        self.configure('compression_worker_rollback_failure')
-        run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('rollback incomplete or unhealthy', run.stderr)
+    def test_recovery_rollback_failure_preserves_journal(self):
+        self.configure('recovery_rollback_failure')
+        self.assertIn('rollback incomplete or unhealthy', self.invoke().stderr)
         pending = self.state / f'{NAME}.pending'
-        self.assertTrue((pending / 'rollback.yml').is_file())
-        self.assertIn('compression-worker:', (pending / 'rollback.yml').read_text())
-        self.assertIn('compression-worker=' + OLD['compression_worker'],
-                      (pending / 'baseline').read_text())
-        events = self.events()
-        retry = self.invoke()
-        self.assertIn('requires operator recovery', retry.stderr)
-        self.assertEqual(self.events(), events)
-
-    def test_worker_rollback_failure_blocks_another_release(self):
-        self.configure('worker_rollback_failure')
-        run = self.invoke()
-        self.assertNotEqual(run.returncode, 0)
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('rollback incomplete or unhealthy', run.stderr)
-        self.assertTrue((self.state / f'{NAME}.pending' / 'rollback.yml').is_file())
+        self.assertIn('recovery-coordinator:', (pending / 'rollback.yml').read_text())
+        self.assertIn('recovery-coordinator=' + OLD['recovery_coordinator'], (pending / 'baseline').read_text())
 
     def test_failed_rollback_blocks_another_release(self):
         self.configure('rollback_failure')
@@ -488,31 +379,25 @@ class DeployTests(unittest.TestCase):
         self.assertIn('root Compose config validation failed', run.stderr)
         self.assertNotIn('synthetic-invalid-config-secret', run.stderr + run.stdout)
 
-    def test_external_transition_requires_confirmation_before_build(self):
-        self.configure('success', mode='external-only')
-        run = self.invoke()
-        self.assertIn('requires --confirm-external-ready', run.stderr)
-        self.assertNotIn('build', self.events())
+    def test_refuses_incompatible_releases_without_recreating_services(self):
+        for case, reason in [
+            ('old_relay', 'existing stack lacks direct S3 release labels'),
+            ('candidate_relay', 'candidate is missing direct S3 release labels'),
+            ('missing_ready', 'existing backend is not ready'),
+            ('missing_coordinator', 'all direct coordinators must already be running'),
+            ('orphan', 'local executor containers exist'),
+            ('inspect_error', 'cannot be inspected'),
+        ]:
+            with self.subTest(case=case):
+                self.configure(case)
+                self.assertIn(reason, self.invoke().stderr)
+                self.assertEqual(self.ups(), [])
 
-    def test_external_mode_removes_executors_but_rolls_coordinators(self):
-        self.configure('success', mode='external-only')
-        run = self.invoke(confirm=True)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.check_images({k: v for k, v in NEW.items() if k not in ('media_worker', 'compression_worker', 'processing_worker')})
-        self.assertIn('up candidate rendition-image-worker', self.events())
-        self.assertIn('rm processing-worker', self.events())
-
-    def test_external_failure_restores_previous_mode_and_workers(self):
-        self.configure('frontend_failure', mode='external-only', old_mode='builtin-only')
-        run = self.invoke(confirm=True)
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('original app images restored', run.stderr)
-        self.check_images(OLD)
-        self.assertEqual(json.loads((self.base / 'docker.json').read_text())['running_mode'], 'builtin-only')
-
-    def test_invalid_mode_fails_before_build(self):
+    def test_invalid_modes_fail_before_build(self):
         self.configure('success', mode='bad')
-        self.assertIn('invalid backend WORKER_MODE', self.invoke().stderr)
+        self.assertIn('requires external-only', self.invoke().stderr)
+        self.configure('success', old_mode='hybrid')
+        self.assertIn('previous backend is not external-only', self.invoke().stderr)
         self.assertNotIn('build', self.events())
 
 

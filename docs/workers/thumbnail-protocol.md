@@ -1,69 +1,10 @@
 # Thumbnail worker protocol v2
 
-Core thumbnail jobs use credentials separate from compression and AI. Workers can read original media. Never record credentials or lease tokens.
+Use `/api/worker/v2/media` through HTTPS. Enroll a trusted owner-scoped thumbnail worker for `image.thumbnail` and/or `video.thumbnail`. Store its one-time credential privately on that host. The worker can read original content for the leased job.
 
-## Endpoint and transport
+## Authentication
 
-- Base path: `/api/worker/v2/media` via the web proxy or `/worker/v2/media` on the API directly (the built-in worker uses
-  `MEDIA_API_URL=http://backend:4000/worker/v2/media` on the private Compose network).
-- Production/public traffic must use HTTPS. Never follow redirects with a bearer credential;
-  treat a redirect as an error.
-- Requests use `Authorization: Bearer <credential>` and, for every job request,
-  `X-Worker-Lease: <lease>`. Credentials and leases belong only in headers. Never put a token or
-  lease in a URL, query string, fragment, JSON body or log.
-- JSON requests use `Content-Type: application/json`. Result uploads use raw `image/webp`
-  bytes with `Content-Type: image/webp`. Do not use `Content-Encoding` (an absent header or
-  `identity` is accepted for result uploads).
-- All worker router responses set `Cache-Control: private, no-store`,
-  `X-Content-Type-Options: nosniff` and `Vary: Authorization, X-Worker-Lease`; streamed input
-  responses use `Cache-Control: no-store` and retain the same nosniff/Vary headers. Errors use JSON
-  `{ "code": "...", "message": "..." }`; branch on the HTTP status and stable `code`, not on
-  `message`. A connection may be closed early for oversized uploads or after streaming starts.
-
-## Credentials
-
-The `builtin` worker serves all owners. [Provision and rotate its private token](../../ops/media/README.md) on the backend and worker together. Never share it with external clients.
-
-### External owner-scoped workers
-
-An active owner creates an external worker via `POST /api/me/media/workers` with `trusted: true`, a name,
-explicit task grants (`image.thumbnail` and/or `video.thumbnail`) and a concurrency limit.
-Creation returns the credential **once**. Store it in a secret manager or deployment secret; the
-server stores only its SHA-256 hash. The worker is bound to that owner and only receives that
-owner's jobs for its granted tasks. Creation requires explicit approval because the worker
-receives source media bytes for those tasks.
-
-A media worker credential must refer to an `active` external worker with a null `managedKey`,
-media-only grants and an active owner. There are no AI grants or implicit model/task
-inheritance. To stop or decommission a worker:
-
-- **Paused** or **revoked** workers are rejected at authentication and rechecked before input,
-  renewal and publication. In-flight work stops on the next check.
-- **Revoke immediately** if a credential may have leaked, then create a replacement worker and
-  deploy its new credential. Pausing is for temporary maintenance; revoked workers should be
-  replaced rather than reused.
-- Rotate external credentials on a regular schedule (and after any suspected exposure) by
-  creating a replacement, switching the worker deployment to the new credential, verifying
-  heartbeats/claims, then revoking the old worker. There is no endpoint that re-displays an
-  existing credential.
-
-There is no automatic credential expiry on the media worker plane; treat external credentials
-as long-lived secrets and rotate/revoke them operationally. Keep credentials out of logs,
-process listings, crash reports and error messages.
-
-## Required headers
-
-| Header | Applies to | Rules |
-| --- | --- | --- |
-| `Authorization` | Every request | Exactly one header: `Bearer <credential>`. One ASCII space after `Bearer` (scheme is case-insensitive). Credential is 1–512 printable ASCII characters with no whitespace. Missing, malformed, duplicated, oversized, revoked or ineligible credentials return `401 MEDIA_AUTH_INVALID` with `WWW-Authenticate: Bearer`. |
-| `X-Worker-Lease` | Every `/jobs/:id/*` request | Exactly one header containing the lease returned by `/claim`. 1–512 printable ASCII characters with no whitespace. Never in a URL, query string, body or log. Missing, malformed, duplicated, expired, mismatched or revoked leases return `409 LEASE_STALE` (or `409 MEDIA_LEASE_STALE` during publication). |
-| `Content-Type` | JSON endpoints | `application/json`. |
-| `Content-Type` | `PUT /jobs/:id/result` | Exactly `image/webp` (no parameters). Any other type returns `415 MEDIA_UNSUPPORTED`. |
-| `Range` | `GET /jobs/:id/input` | Optional single byte range: `bytes=start-end`, `bytes=start-` or `bytes=-suffix`. No multi-ranges or other units. Header length is bounded (128 characters). Recommended `Accept-Encoding: identity`. |
-| `Content-Encoding` | `PUT /jobs/:id/result` | Must be absent (or `identity`). Compressed bodies return `415 MEDIA_UNSUPPORTED`. |
-
-Authorization and lease headers are checked for duplicate occurrences, not just comma-joined
-values. A missing or malformed lease is never treated as "no lease"; all job routes require it.
+Send one `Authorization: Bearer <credential>` header on every request to the API. Send one `X-Worker-Lease` header for each `/jobs/:id/*` request. Use `application/json` for request bodies. Never send these credentials to storage or include them in a URL or log. A revoked or expired lease stops work.
 
 ## Worker identity and job payload
 
@@ -92,10 +33,7 @@ trust the declared MIME type without validating bytes. Only process raster/image
 video media using bounded decoders. Do not use remote decoders or provider credentials; workers
 never mount provider credentials.
 
-The backend authoritatively validates the returned WebP container, dimensions, complete decode,
-single-frame/static shape, byte size, worker eligibility, source version and live lease before
-atomically publishing it. Invalid or stale output is rejected and never stored as a completed
-job.
+The trusted worker validates the image before publication. The API verifies the lease, source, receipt and storage metadata.
 
 ## Endpoints
 
@@ -108,7 +46,7 @@ with `400` (`VALIDATION_ERROR` or `INVALID_REQUEST`).
 
 Reports capacity and supported input MIME formats. Send at startup and at least every 15
 seconds; the server considers a worker fresh for 45 seconds. A worker with no fresh heartbeat is
-ineligible and does not block other workers (including the built-in worker).
+ineligible and does not block other workers.
 
 Request body (strict):
 
@@ -122,7 +60,7 @@ Request body (strict):
 }
 ```
 
-- `concurrency`: integer from `1` through `64` (the built-in worker reports `1`). The scheduler
+- `concurrency`: integer from `1` through `64`. The scheduler
   clamps effective capacity with the worker's configured concurrency limit.
 - `formats`: nonempty array of up to 10 unique, exact, lowercase supported MIME strings. The
   complete supported set is:
@@ -180,57 +118,14 @@ that lease. The worker may claim fresh work later.
 
 ### `GET /jobs/:id/input`
 
-Lease-scoped source read with optional single `Range`. Requires `X-Worker-Lease`. The backend
-checks authentication, worker/owner/grant status, lease, active source and content version
-before and during streaming. Provider credentials and URLs never reach the worker.
+Request one optional byte range. The response carries `X-9Drive-Input: s3` and JSON with a short-lived signed URL and a source ETag. Fetch directly from storage with the same range, `If-Match` and `Accept-Encoding: identity`. Check the exact content range, total length, encoding and received byte count. A provider returning HTTP 200 for a range still needs a matching Content-Range. The worker extracts capture and animation metadata during bounded reads.
 
-- No `Range`: `200` with the full source (`Content-Type` set to the source MIME type,
-  `Content-Length`, `Accept-Ranges: bytes`).
-- Single valid `Range`: `206 Partial Content` with `Content-Type`, `Content-Length` equal to
-  the selected range length, `Content-Range: bytes start-end/total` and `Accept-Ranges: bytes`.
-- Invalid, multi-part, out-of-bounds or unsatisfiable ranges: `416 MEDIA_INVALID_RANGE` with
-  `Content-Range: bytes */<total>` and no source bytes.
-- Source changed/replaced during the read: `409 MEDIA_SOURCE_CHANGED`.
-- Provider failure/unavailable source: `502 MEDIA_SOURCE_UNAVAILABLE`.
-- Too many concurrent source reads: `503 MEDIA_INPUT_BUSY` (back off and retry later).
-- Lease/worker invalid or expired: `409 LEASE_STALE` (or `401 MEDIA_AUTH_INVALID` if the
-  credential/worker was revoked); treat as lease lost and abort.
+### `POST /jobs/:id/result`
 
-Use bounded reads rather than downloading a whole large video. The built-in worker seeks
-through lease-scoped 512 KiB windows (at most 10 distinct windows per attempt), and reads
-an image at most once, up to 16 MiB. These are internal choices, **not** a sampling contract
-for external workers. An approved worker chooses the poster; no timestamps, scores or
-additional frames are required. The server validates the lease and the submitted WebP,
-not its visual quality. It never re-fetches the original to compare a poster or sends a
-completed result to a second worker for ranking. The
-server may internally read the complete image for capture-date enrichment while returning only
-the requested range; this requires no extra client action.
-
-### `PUT /jobs/:id/result`
-
-Uploads the finished thumbnail as raw binary WebP. Requires `X-Worker-Lease` and exactly
-`Content-Type: image/webp` with no content encoding (or `identity`).
-
-- Maximum body size: **2,097,152 bytes (2 MiB)**, inclusive. Larger bodies return
-  `413 MEDIA_RESULT_TOO_LARGE`; known oversized `Content-Length` and chunked overflow are both
-  bounded before publication. The server closes the connection on oversized uploads.
-- Missing/other `Content-Type`, parameters, duplicate content type or non-identity
-  `Content-Encoding`: `415 MEDIA_UNSUPPORTED`.
-- Empty body or bytes that are not a WebP container: `400 MEDIA_INVALID_RESULT` (additional
-  full container, dimension, decode, size and source-version validation runs before atomic
-  publication).
-- Success: `204 No Content` with an empty body. Publication rechecks worker eligibility, lease,
-  active source/version and lease expiry under row locks before atomically writing and marking
-  the job complete.
-- Stale/reassigned/expired lease, or source/job fields changed during rendering:
-  `409 LEASE_STALE` or `409 MEDIA_LEASE_STALE`.
-- Output volume not configured/available: `503 MEDIA_STORAGE_UNAVAILABLE`.
-- Invalid result bytes/size: `400 MEDIA_INVALID_RESULT` / `413 MEDIA_RESULT_TOO_LARGE`.
-
-If a result is rejected with `400`, `413` or `415` while the lease is still live, treat that
-render as failed with `RESULT_FAILED`/`OUTPUT_TOO_LARGE` rather than retrying the same output.
-If the rejection is `401`/`404`/`409`/`410`, treat the lease as lost: discard output and do not
-report failure with the stale lease. Never upload a partial or old-profile result.
+1. Send `{"action":"sign","bytes":123,"digest":"<lowercase SHA-256 hex>"}`. Maximum output size is 2 MiB. The server returns `url` and `headers` for one conditional PUT.
+2. Send the static WebP to that HTTPS S3 URL using exactly those headers. Keep redirects disabled. Return the same metadata to the result route with `action` set to `ack`.
+3. HTTP 204 means publication completed. HTTP 202 returns a signed `url` and `etag` for worker verification. GET the stored object with `If-Match`, require that ETag and verify its length and digest. Acknowledge again with the matching `verifiedEtag`. Stop on failure or stale identity.
+4. Authorized clients receive an empty redirect to the current private object. The metadata service never decodes or serves WebP.
 
 ### `POST /jobs/:id/fail`
 
@@ -239,7 +134,7 @@ body `{"code":"<CODE>"}`. `code` must match `^[A-Z][A-Z0-9_]{0,47}$` (uppercase 
 digits and underscores, 1–48 characters). `400 VALIDATION_ERROR` is returned for missing,
 lowercase, overlong or extra fields; no failure state is changed.
 
-Recommended stable codes:
+Use a stable failure code.
 
 `INVALID_JOB`, `UNSUPPORTED_PROFILE`, `UNSUPPORTED_MEDIA`, `INPUT_TOO_LARGE`,
 `INPUT_UNAVAILABLE`, `RENDER_FAILED`, `OUTPUT_TOO_LARGE`, `RESULT_FAILED`, `LEASE_LOST`.
@@ -251,24 +146,3 @@ so abort work and let the scheduler recover the job. The scheduler owns retry/at
 means only that the failure report was accepted, not that the job is permanently failed. A
 worker must not retry with the same lease; it claims a new lease later if the scheduler retries
 the job.
-
-## Status and error summary
-
-| Status | Codes | Meaning / client action |
-| --- | --- | --- |
-| `200` | — | Claim or renew JSON, or full input body. |
-| `204` | — | Heartbeat, result or fail accepted; no response body. |
-| `206` | — | Partial input body with exact `Content-Range`. |
-| `400` | `VALIDATION_ERROR`, `INVALID_REQUEST`, `MEDIA_INVALID_RESULT` | Invalid request/JSON/body shape or invalid result payload. Fix the client; do not repeat the same malformed request. |
-| `401` | `MEDIA_AUTH_INVALID` | Missing/malformed/revoked/paused credential or worker no longer eligible. Response includes `WWW-Authenticate: Bearer`. Stop the worker loop, check credential/status and back off; do not log the credential. |
-| `404` | `NOT_FOUND` | Unknown route/method or non-canonical job id. Do not retry. |
-| `409` | `LEASE_STALE`, `MEDIA_LEASE_STALE`, `MEDIA_SOURCE_CHANGED` | Lease/worker/source no longer valid. Abort work, discard output, never republish with the old lease. |
-| `413` | `MEDIA_RESULT_TOO_LARGE` | Result exceeds 2 MiB. Treat as output failure if the lease is still live; connection may be closed. |
-| `415` | `MEDIA_UNSUPPORTED` | Result is not exact raw `image/webp` or uses unsupported content encoding. Fix the worker; do not republish same payload. |
-| `416` | `MEDIA_INVALID_RANGE` | Invalid or unsatisfiable single byte range. Correct the range using `sizeBytes`. |
-| `500` | `INTERNAL_SERVER_ERROR` | Unexpected server failure. Back off; report a stable failure code if the lease is still live. |
-| `502` | `MEDIA_SOURCE_UNAVAILABLE` | Backend could not retrieve the authorized source. Retry/report `INPUT_UNAVAILABLE` with backoff; never fabricate bytes. |
-| `503` | `MEDIA_INPUT_BUSY`, `MEDIA_STORAGE_UNAVAILABLE` | Bounded capacity saturation or output storage unavailable. Back off and respect lease expiry; do not spin. |
-
-Malformed or oversized JSON may be rejected by the HTTP body parser as `400 INVALID_REQUEST`
-or `413 INVALID_REQUEST`; keep JSON payloads small and within the documented schemas.
