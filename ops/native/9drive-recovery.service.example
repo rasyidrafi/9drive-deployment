@@ -1,0 +1,33 @@
+[Unit]
+Description=9Drive trusted private media recovery
+After=network-online.target 9drive-api.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=nineapp
+Group=nineapp
+WorkingDirectory=/opt/9drive/current/backend
+EnvironmentFile=/etc/9drive/app.env
+EnvironmentFile=/etc/9drive/flagship.env
+EnvironmentFile=/etc/9drive/recovery.env
+Environment=PATH=/opt/9drive/current/bin:/usr/bin:/bin
+StateDirectory=9drive-recovery
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/flock --exclusive --nonblock /var/lib/9drive-recovery/worker.lock /opt/9drive/current/bin/bun src/scripts/media-recovery-worker.ts
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=20s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+TasksMax=80
+MemoryHigh=2G
+MemoryMax=3G
+MemorySwapMax=0
+CPUQuota=150%
+
+[Install]
+WantedBy=multi-user.target

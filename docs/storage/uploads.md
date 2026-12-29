@@ -4,7 +4,7 @@ Apply Prisma migrations before starting the backend. Cancellation requires the i
 
 ## Proxy settings
 
-- Set the request ceiling to `MAX_UPLOAD_BYTES + 1 MiB` in the backend and both nginx layers ([frontend](../../9drive/frontend/nginx.conf), [host](../../nginx/9drive.conf.example)). For the default 5 GiB file limit use `client_max_body_size 5121m;`. `5G` leaves no room for multipart headers. Reload all layers after changes.
+- Set the request ceiling to `MAX_UPLOAD_BYTES + 1 MiB` in the backend and both nginx layers ([frontend](../../9drive/frontend/nginx.conf), [host](../../nginx/9drive.conf.example)). For the default 10 GiB file limit (`10737418240` bytes) use `client_max_body_size 10241m;`. `10G` leaves no room for multipart headers. Existing environment files and deployed nginx configuration must be updated separately; reload all layers after changes.
 - The ceiling covers the **whole form**, not each file. Use resumable uploads for larger batches. A proxy HTML 413 indicates an upstream limit; the API returns `UPLOAD_TOO_LARGE` for oversized declared or streamed bodies.
 - Keep `proxy_request_buffering off;` and `proxy_buffering off;` throughout. Allow 60s for proxy connection and 3600s for inactivity. The backend caps total request and idle time at one hour, headers at 66s and keep-alive at 65s.
 

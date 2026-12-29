@@ -14,8 +14,8 @@ server {
     ssl_certificate /etc/letsencrypt/live/drive.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/drive.example.com/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
-    # 5 GiB maximum upload plus 1 MiB for legacy multipart framing/metadata.
-    client_max_body_size 5121m;
+    # 10 GiB maximum upload plus 1 MiB for legacy multipart framing/metadata.
+    client_max_body_size 10241m;
 
     location / {
         proxy_pass http://127.0.0.1:5173;
