@@ -7,6 +7,7 @@ The browser and API-key clients upload every file through signed HTTPS S3 multip
 - Use an HTTPS S3 endpoint on its own origin. Permit browser GET, HEAD and PUT from the explicit application origin. Permit `Range`, `Content-Type` and `x-amz-checksum-sha256` as appropriate, and expose ETag, Content-Range, Content-Length and the checksum. Preserve the signed authority, content length, path and query parameters.
 - Support multipart initiation, part listing, completion, abort, conditional reads and writes, strong ETags, and metadata operations. A missing checksum response requires independent whole-object verification by the authorized worker. A mismatching reported checksum fails the transfer. An ETag identifies a generation and never substitutes for a file digest.
 - Follow the [resumable API](../../9drive/README.md). A client persists the acknowledged offset and reacquires the next ticket after a retry or expiry. Send the signed request headers directly to storage. Never forward application cookies, API keys or bearer tokens.
+- For uploads and compressed output, the API matches the expected part number in the provider's listing. If the gateway ignores the marker, the API can request one additional page. Missing, duplicate or mismatched parts never advance the acknowledged offset.
 - Explicit signing or capability failures require a compatible account or corrected bucket policy. An offline verification worker leaves the file pending. The API never reads an object to unblock a job.
 
 ## Incomplete S3 multipart uploads

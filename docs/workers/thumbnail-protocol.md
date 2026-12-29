@@ -118,7 +118,9 @@ that lease. The worker may claim fresh work later.
 
 ### `GET /jobs/:id/input`
 
-Request one optional byte range. The response carries `X-9Drive-Input: s3` and JSON with a short-lived signed URL and a source ETag. Fetch directly from storage with the same range, `If-Match` and `Accept-Encoding: identity`. Check the exact content range, total length, encoding and received byte count. A provider returning HTTP 200 for a range still needs a matching Content-Range. The worker extracts capture and animation metadata during bounded reads.
+Request one optional byte range. The response carries `X-9Drive-Input: s3` and JSON with a short-lived signed URL. Fetch directly from storage with the same range and `Accept-Encoding: identity`. Send `If-Match` for an `etag` ticket. A verified source whose provider now reports an empty ETag can instead carry `lastModified` and `sha256`. Send `If-Unmodified-Since` with that date and compare the digest on a whole-object read. Check the exact content range, total length, encoding and received byte count. A provider returning HTTP 200 for a range still needs a matching Content-Range.
+
+For a repaired or partially recovered file the input ticket points to the verified recovery. The worker must use this ticket for every read. A changed recovery invalidates the previous thumbnail.
 
 ### `POST /jobs/:id/result`
 
@@ -126,6 +128,10 @@ Request one optional byte range. The response carries `X-9Drive-Input: s3` and J
 2. Send the static WebP to that HTTPS S3 URL using exactly those headers. Keep redirects disabled. Return the same metadata to the result route with `action` set to `ack`.
 3. HTTP 204 means publication completed. HTTP 202 returns a signed `url` and `etag` for worker verification. GET the stored object with `If-Match`, require that ETag and verify its length and digest. Acknowledge again with the matching `verifiedEtag`. Stop on failure or stale identity.
 4. Authorized clients receive an empty redirect to the current private object. The metadata service never decodes or serves WebP.
+
+### Browser delivery
+
+The file grid and filmstrip use the listing's thumbnail version. For a repaired or partial result they append a dot and the recovery version to the `v` parameter. This separates the browser cache entries and lets the API reject stale versions before issuing a redirect. While the worker verifies a previously published thumbnail whose ETag disappeared, the API keeps the receipt and returns HTTP 202. The browser can display it once verification succeeds.
 
 ### `POST /jobs/:id/fail`
 
