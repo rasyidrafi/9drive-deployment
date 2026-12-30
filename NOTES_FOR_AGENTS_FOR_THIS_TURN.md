@@ -2,6 +2,10 @@
 
 **Selesai dan aktif pada 30 Desember 2026 WIB.** Aplikasi, paket kontrol Ono, frontend, keenam worker eksternal dan pin Colab memakai revisi `e335b7bb1abfe1be7d151fbb1bfe967efae9de2b`. Tujuannya mempercepat pembukaan folder, perpindahan halaman, kembali ke galeri dan refresh setelah migrasi direct S3. Catatan ini menggantikan tugas migrasi sebelumnya. Jangan ulangi rilis atau memulai backfill untuk verifikasi.
 
+## Replika thumbnail privat
+
+Revisi `8789ebf3fa4c0f0af2c7f625a3aabfce0dda321c` mendukung replika privat hanya untuk thumbnail WebP yang sudah selesai dan terverifikasi. Pengaturan bawaan menonaktifkan fitur ini. Pisahkan aktivasi baca dan tulis dari backfill. Lihat [desain dan batasnya](9drive/docs/storage/thumbnail-replicas.md). Catatan rilis dan pengukuran di bawah merekam rilis sebelumnya.
+
 ## Titik awal
 
 - Sebelum optimasi, submodule `9drive/` menunjuk `7a98dfdf` dan deployment `bc0639e`. Versi sebelum migrasi direct S3 adalah `0583597f`.
@@ -11,8 +15,8 @@
 
 ## Batas arsitektur yang tetap berlaku
 
-- Ono menangani login, kepemilikan, izin, metadata, database, kuota, koordinasi multipart, antrean, bukti hasil dan penandatanganan URL. Jangan simpan, unduh, unggah, cache, proksi atau teruskan isi file asli maupun turunan melalui Ono, termasuk thumbnail, poster, range, base64, disk, nginx dan fallback. Jangan jalankan decoder atau encoder di Ono.
-- Browser dan worker tepercaya mentransfer byte langsung melalui URL HTTPS S3 bertanda tangan. Pertahankan penolakan provider yang tidak mendukung jalur langsung. Media asli, PDF, video, segmen, share, ZIP, upload, download, kompresi, verifikasi dan recovery tetap memakai jalur langsung. Worker eksternal mengerjakan pemrosesan berat. Pertahankan pemulihan otomatis saat kompresi dan keutuhan file asli.
+- Pada rilis yang dicatat di sini, Ono menangani login, kepemilikan, izin, metadata, database, kuota, koordinasi multipart, antrean, bukti hasil dan penandatanganan URL tanpa menyimpan atau meneruskan byte media. Kode berikutnya mendukung replika thumbnail WebP selesai yang diverifikasi, terbatas dan hanya jika diaktifkan. Jangan simpan atau teruskan file asli, poster mandiri atau turunan lainnya. Jangan jalankan decoder atau encoder di Ono.
+- Browser dan worker tepercaya mentransfer byte langsung melalui URL HTTPS S3 bertanda tangan. Salinan thumbnail WebP terverifikasi dapat melalui ingress privat bila fitur baru diaktifkan. Pertahankan penolakan provider yang tidak mendukung jalur langsung. Media asli, PDF, video, segmen, share, ZIP, upload, download, kompresi, verifikasi dan recovery tetap memakai jalur langsung. Worker eksternal mengerjakan pemrosesan berat. Pertahankan pemulihan otomatis saat kompresi dan keutuhan file asli.
 - Validasi izin, sesi, pemilik, versi sumber dan presentasi sebelum cache dipakai atau URL diterbitkan. Periksa persetujuan People, pembatasan media dan pencabutan share. Jangan simpan URL bertanda tangan, token atau kredensial di cache atau log. Jangan menonaktifkan pemeriksaan integritas untuk mengejar kecepatan.
 - **Jangan menunggu backfill, memantau antrean atau melakukan polling pekerjaan produksi.** Buktikan satu hasil yang berfungsi untuk tiap alur terkait dengan fixture lokal, lalu lanjut. Biarkan worker dan pekerjaan sisanya berjalan di latar belakang. Jangan memicu backfill manual untuk membuktikan perubahan.
 

@@ -127,11 +127,13 @@ For a repaired or partially recovered file the input ticket points to the verifi
 1. Send `{"action":"sign","bytes":123,"digest":"<lowercase SHA-256 hex>"}`. Maximum output size is 2 MiB. The server returns `url` and `headers` for one conditional PUT.
 2. Send the static WebP to that HTTPS S3 URL using exactly those headers. Keep redirects disabled. Return the same metadata to the result route with `action` set to `ack`.
 3. HTTP 204 means publication completed. HTTP 202 returns a signed `url` and `etag` for worker verification. GET the stored object with `If-Match`, require that ETag and verify its length and digest. Acknowledge again with the matching `verifiedEtag`. Stop on failure or stale identity.
-4. Authorized clients receive an empty redirect to the current private object. The metadata service never decodes or serves WebP.
+4. Authorized clients can receive a private S3 redirect or, when the default-off replica is enabled and valid, a verified local WebP. The API does not decode or render the thumbnail.
 
-### Browser delivery
+### Browser delivery and optional replicas
 
-The file grid and filmstrip use the listing's thumbnail version. For a repaired or partial result they append a dot and the recovery version to the `v` parameter. This separates the browser cache entries and lets the API reject stale versions before issuing a redirect. While the worker verifies a previously published thumbnail whose ETag disappeared, the API keeps the receipt and returns HTTP 202. The browser can display it once verification succeeds.
+The browser authorizes current thumbnail revisions before reusing cached bytes or requesting delivery. A valid private local replica can be served after a fresh authorization and revision check. Otherwise the API issues a short-lived S3 grant or uses the existing individual fallback. A pending gallery thumbnail can return HTTP 202 with `Retry-After`. Public shares remain separately authorized and do not use the private replica path.
+
+Replication is separate from generation and is off by default. A permitted external worker uses the private authenticated ingress and its existing worker credential to copy only an exact, verified finished WebP from a signed, pinned S3 GET. It checks the length and SHA-256 before submitting the bytes. It never sends its bearer to storage, reads originals for a copy, renders on the API host or turns the ingress into a general media proxy. The API validates the receipt and WebP constraints and rechecks current access. The [replica design](../../9drive/docs/storage/thumbnail-replicas.md) describes the limits and configuration.
 
 ### `POST /jobs/:id/fail`
 

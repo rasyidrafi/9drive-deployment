@@ -1,6 +1,6 @@
 # 9Drive deployment
 
-The [application](9drive/README.md) is a pinned submodule. This repository owns deployment policy, nginx and systemd units. The application host runs authentication, metadata, scheduling and signing. Browsers and trusted external workers transfer all file contents directly over signed S3 HTTPS requests. Heavy processing and media scratch belong on a separate worker machine.
+The [application](9drive/README.md) is a pinned submodule. This repository owns deployment policy, nginx and systemd units. The application host runs authentication, metadata, scheduling and signing. Browsers and trusted external workers transfer originals and general file contents directly over signed S3 HTTPS requests. The API can also serve [verified WebP thumbnail replicas](9drive/docs/storage/thumbnail-replicas.md) from private storage when enabled. Heavy processing and media scratch belong on a separate worker machine.
 
 ## First installation
 
@@ -17,7 +17,7 @@ The [application](9drive/README.md) is a pinned submodule. This repository owns 
 | --- | --- |
 | Upgrade | [Compose releases](ops/release/README.md) · [Native release](9drive/docs/native-release.md) |
 | Configure storage | [Direct upload and cleanup](docs/storage/uploads.md) · [Direct playback](docs/storage/direct-playback.md) |
-| Serve previews | [Playback](docs/media/playback.md) · [Rendition scheduling](docs/media/renditions.md) |
+| Serve previews | [Playback](docs/media/playback.md) · [Rendition scheduling](docs/media/renditions.md) · [Thumbnail replicas](9drive/docs/storage/thumbnail-replicas.md) |
 | Manage workers | [Thumbnail operations](ops/media/README.md) · [Thumbnail protocol](docs/workers/thumbnail-protocol.md) · [Compression](docs/workers/compression.md) · [Recovery](9drive/docs/storage/media-recovery.md) |
 | Enable optional AI | [Build and consent](9drive/docs/core-and-ai.md) · [Profiles and indexing](9drive/docs/vector-index.md) · [Worker contract](9drive/contracts/worker/v2/AI.md) |
 | Manage People | [Scope and deletion](9drive/docs/people.md) · [Offline model release](9drive/worker/examples/real_models/FACE_MODELS.md) |
