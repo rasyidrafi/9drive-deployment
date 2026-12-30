@@ -56,7 +56,7 @@ jobs:
       - name: Validate deployment and simulate release failures
         env:
           TRUSTED_COMPRESSION_WORKER_ID: fixture-compression
-          MEDIA_RECOVERY_REMOTE_WORKER_ID: fixture-processing
+          TRANSFER_REMOTE_WORKER_ID: fixture-processing
           MYSQL_ROOT_PASSWORD: disposable-test-only
           MYSQL_PASSWORD: disposable-test-only
           JWT_ACCESS_SECRET: disposable-fixture-only-no-real-data-allowed

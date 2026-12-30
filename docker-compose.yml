@@ -33,8 +33,8 @@ services:
     extends: { file: ./9drive/docker-compose.yml, service: rendition-video-worker }
     environment: *required-credentials
 
-  recovery-coordinator:
-    extends: { file: ./9drive/docker-compose.yml, service: recovery-coordinator }
+  transfer-coordinator:
+    extends: { file: ./9drive/docker-compose.yml, service: transfer-coordinator }
     environment:
       <<: *required-credentials
       DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@localhost:3306/${MYSQL_DATABASE:-9drive}?socket=/var/run/mysqld/mysqld.sock

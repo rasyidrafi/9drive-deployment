@@ -8,7 +8,7 @@ The move to external workers requires a coordinated upgrade. Drain uploads and l
 
 ## Subsequent releases
 
-The script requires running backend, frontend, image and video coordinators, and a recovery coordinator with the `io.9drive.control-plane=direct-s3-v1` image label. It rejects obsolete local executor containers, including stopped orphans. Maintain the existing MySQL volume and container. Check the schema for image rollback compatibility before using automation.
+The script requires running backend, frontend, image and video coordinators, and a transfer coordinator with the `io.9drive.control-plane=direct-s3-v1` image label. It rejects obsolete local executor containers, including stopped orphans. Maintain the existing MySQL volume and container. Check the schema for image rollback compatibility before using automation.
 
 - Use a dedicated, clean Linux checkout with `git submodule update --init 9drive`. Even ignored files inside the submodule block deployment. Install Python 3, Bash, Git, GNU coreutils, flock, curl and Docker Engine 25+ and Compose 2.20.2+ with BuildKit. The script uses `/var/run/docker.sock` and an isolated client config; base images must be publicly accessible.
 - Use the existing project name (`docker compose ls`) and a fixed local state directory outside all checkouts. The invoking user must own the directory (0700) and env file (0600 or 0400). Do not change files, run Compose manually or prune images during release.

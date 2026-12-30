@@ -7,4 +7,4 @@ A private client requests `POST /files/:id/preview-token`. A public client uses 
 - Repaired and partial media use a verified presentation for private preview. Preserve the untouched original as a distinct authenticated attachment. An unsafe or ambiguous presentation can be unavailable. Share revocation stops issuance of new URLs.
 - Keep nginx and application responses private. Avoid caching redirects, capability paths and playlists at a shared edge. Never add an API media cache.
 
-See [direct playback settings](../storage/direct-playback.md), [renditions](renditions.md) and [recovery operations](../../9drive/docs/storage/media-recovery.md).
+See [direct playback settings](../storage/direct-playback.md), [renditions](renditions.md) and [transfer operations](../../9drive/docs/storage/transfers.md).

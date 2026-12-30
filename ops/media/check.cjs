@@ -52,8 +52,8 @@ function checkVolume(service, source, target, readOnly, label) {
   }
 }
 
-const coordinators = ['rendition-image-worker', 'rendition-video-worker', 'recovery-coordinator']
-const executors = ['media-worker', 'compression-worker', 'processing-worker', 'recovery-worker']
+const coordinators = ['rendition-image-worker', 'rendition-video-worker', 'transfer-coordinator']
+const executors = ['media-worker', 'compression-worker', 'processing-worker', 'transfer-worker']
 
 function checkRenderer(worker, label) {
   if (!worker?.read_only || worker.user !== '10001:10001' || !worker.cap_drop?.includes('ALL') ||
@@ -69,28 +69,28 @@ function checkRenderer(worker, label) {
 function validateConfig(config, label, { e2e, thumbnailSwitches }) {
   const { services } = config
   const { backend } = services
-  const coordinator = services['recovery-coordinator']
+  const coordinator = services['transfer-coordinator']
   for (const svc of [backend, coordinator]) {
     if (!svc?.environment?.TRUSTED_COMPRESSION_WORKER_ID ||
-        !svc.environment.MEDIA_RECOVERY_REMOTE_WORKER_ID || svc.environment.MEDIA_RECOVERY_ENABLED !== 'true' ||
-        svc.environment.MEDIA_RECOVERY_REMOTE_TASKS !== 'image.recovery,video.recovery') {
+        !svc.environment.TRANSFER_REMOTE_WORKER_ID ||
+        svc.environment.TRANSFER_REMOTE_TASKS !== 'image.transfer,video.transfer') {
       fail(`${label} is missing the direct worker pins`)
     }
   }
-  if (coordinator.ports?.length || !coordinator.entrypoint?.join(' ').includes('recovery-direct-coordinator.ts')) {
+  if (coordinator.ports?.length || !coordinator.entrypoint?.join(' ').includes('transfer-direct-coordinator.ts')) {
     fail(`${label} must keep the coordinator private`)
   }
   if (e2e) {
     if (!config.networks.default?.internal || !services['worker-seed']) fail(`${label} must be an isolated fixture`)
     for (const name of executors) checkRenderer(services[name], name)
     if (services['second-seed']) {
-      for (const name of ['processing', 'thumbnail', 'recovery']) {
+      for (const name of ['processing', 'thumbnail', 'transfer']) {
         const svc = services[`second-${name}`]
         checkRenderer(svc, name)
         checkVolume(svc, `second_${name}`, '/token', true, label)
       }
       if (!services['second-processing'].environment.WORKER_TASKS.includes('ai.preview') ||
-          services['second-coordinator'].environment.MEDIA_RECOVERY_REMOTE_WORKER_ID === coordinator.environment.MEDIA_RECOVERY_REMOTE_WORKER_ID) {
+          services['second-coordinator'].environment.TRANSFER_REMOTE_WORKER_ID === coordinator.environment.TRANSFER_REMOTE_WORKER_ID) {
         fail('second owner requires separate pins and AI preview dispatch')
       }
     }
@@ -175,9 +175,9 @@ try {
   const envFile = path.join(temp, 'fixture.env')
   writeFileSync(envFile, [
     'TRUSTED_COMPRESSION_WORKER_ID=fixture-compression',
-    'MEDIA_RECOVERY_REMOTE_WORKER_ID=fixture-processing',
-    ...['THUMBNAIL','PROCESSING','RECOVERY'].map(name => `SECOND_${name}_ID=${randomBytes(16).toString('hex')}`),
-    ...['THUMBNAIL','COMPRESSION','PROCESSING','RECOVERY'].map(name => `FIXTURE_${name}_ID=${randomBytes(16).toString('hex')}`),
+    'TRANSFER_REMOTE_WORKER_ID=fixture-processing',
+    ...['THUMBNAIL','PROCESSING','TRANSFER'].map(name => `SECOND_${name}_ID=${randomBytes(16).toString('hex')}`),
+    ...['THUMBNAIL','COMPRESSION','PROCESSING','TRANSFER'].map(name => `FIXTURE_${name}_ID=${randomBytes(16).toString('hex')}`),
     `MYSQL_ROOT_PASSWORD=${randomBytes(16).toString('hex')}`,
     `MYSQL_PASSWORD=${randomBytes(16).toString('hex')}`,
     `JWT_ACCESS_SECRET=${randomBytes(32).toString('hex')}`,
@@ -241,10 +241,10 @@ try {
   runSourceChecks()
   const external = composeJson({ label: 'external', projectDir: path.join(appDir, 'workers'),
     files: ['compose.example.yml', 'compose.budget.yml'] }, envFile)
-  for (const name of ['thumbnail', 'processing', 'compression', 'recovery']) {
+  for (const name of ['thumbnail', 'processing', 'compression', 'transfer']) {
     const svc = external.services[`worker-${name}`]
     checkRenderer(svc, name)
-    if (svc.build?.target !== (name === 'recovery' ? 'recovery-direct' : name) ||
+    if (svc.build?.target !== (name === 'transfer' ? 'transfer-direct' : name) ||
         svc.secrets?.length !== 1) fail(`invalid external worker packaging for ${name}`)
   }
   process.stdout.write('OK: media packaging core/AI, direct worker isolation, ingress limits, thumbnail reuse and private-media proxy/PWA checks\n')

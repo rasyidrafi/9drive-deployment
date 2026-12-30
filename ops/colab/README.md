@@ -20,7 +20,7 @@
 
 ## Subsequent sessions
 
-Explicitly authorize the dedicated compression registration ID in `TRUSTED_COMPRESSION_WORKER_ID` before starting the notebook. Keep soy-wb as the pinned recovery and verification worker. Do not share the private recovery credential or attach the recovery coordinator to the notebook.
+Explicitly authorize the dedicated compression registration ID in `TRUSTED_COMPRESSION_WORKER_ID` before starting the notebook. Keep soy-wb as the pinned verification worker. Do not share the private transfer credential or attach the transfer coordinator to the notebook.
 
 Open the existing private notebook from `worker.env` with the version pinned by this deployment. Run the connection check first. Cells 2–5 download and test the models. Cell 6 authenticates. Cell 7 sets up Bun, FFmpeg, the native frame helper and the isolated decoder. A runtime without the required sandbox cannot run these media workers. Cell 8 checks the GPU and starts the three media workers and AI runner. Stop the cell to stop all four workers. Delete the runtime to disconnect Tailscale and discard temporary files.
 
@@ -30,4 +30,4 @@ Only enable the notebook for media you consent to process on Google infrastructu
 
 Every file transfer uses a short-lived signed HTTPS request to S3. Thumbnails, renditions, review clips, HLS, People images and compressed outputs stay on the source account. The API issues tickets, verifies leases and checks provider metadata. When S3 omits a checksum, the trusted worker reads the pinned generation back from S3 and verifies its SHA-256. A rejected capability fails explicitly. Rerun the installation cell after upgrading the API.
 
-Compression attempts automatic recovery on the worker. Repaired and partial results are separate verified derivatives and preserve the original. Healthy jobs follow the configured review policy. See the [compression guide](../../docs/workers/compression.md).
+Compression reads the original. Failed or rejected jobs leave it intact.

@@ -120,7 +120,7 @@ that lease. The worker may claim fresh work later.
 
 Request one optional byte range. The response carries `X-9Drive-Input: s3` and JSON with a short-lived signed URL. Fetch directly from storage with the same range and `Accept-Encoding: identity`. Send `If-Match` for an `etag` ticket. A verified source whose provider now reports an empty ETag can instead carry `lastModified` and `sha256`. Send `If-Unmodified-Since` with that date and compare the digest on a whole-object read. Check the exact content range, total length, encoding and received byte count. A provider returning HTTP 200 for a range still needs a matching Content-Range.
 
-For a repaired or partially recovered file the input ticket points to the verified recovery. The worker must use this ticket for every read. A changed recovery invalidates the previous thumbnail.
+Use the current authorized source ticket for every read. Discard work if the source changes.
 
 ### `POST /jobs/:id/result`
 

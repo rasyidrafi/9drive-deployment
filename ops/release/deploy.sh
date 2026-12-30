@@ -150,7 +150,7 @@ rollback_launch_override() {
 coordinator_service() {
   case "$1" in
     image|video) printf 'rendition-%s-worker\n' "$1" ;;
-    recovery) printf 'recovery-coordinator\n' ;;
+    transfer) printf 'transfer-coordinator\n' ;;
     *) return 1 ;;
   esac
 }
@@ -160,7 +160,7 @@ direct_image() {
   [[ $label == direct-s3-v1 ]]
 }
 write_override() {
-  local file=$1 backend=$2 frontend=$3 probe=${4:-} image_coordinator=$5 video_coordinator=$6 recovery_coordinator=$7
+  local file=$1 backend=$2 frontend=$3 probe=${4:-} image_coordinator=$5 video_coordinator=$6 transfer_coordinator=$7
   {
     printf 'services:\n  backend:\n    image: %s\n' "$backend"
     if [[ -n $probe ]]; then
@@ -175,9 +175,9 @@ write_override() {
     if [[ -n $probe ]]; then
       rollback_launch_override rendition-video-worker || return 1
     fi
-    printf '  recovery-coordinator:\n    image: %s\n' "$recovery_coordinator"
+    printf '  transfer-coordinator:\n    image: %s\n' "$transfer_coordinator"
     if [[ -n $probe ]]; then
-      rollback_launch_override recovery-coordinator || return 1
+      rollback_launch_override transfer-coordinator || return 1
     fi
   } > "$file"
 }
@@ -202,7 +202,7 @@ recreate() {
 
 rollback="$work/rollback.yml"
 candidate="$work/candidate.yml"
-armed=0 touched_backend=0 touched_image_coordinator=0 touched_video_coordinator=0 touched_recovery_coordinator=0 touched_frontend=0 committed=0
+armed=0 touched_backend=0 touched_image_coordinator=0 touched_video_coordinator=0 touched_transfer_coordinator=0 touched_frontend=0 committed=0
 cleanup() {
   local result=$? ok=1
   trap - EXIT
@@ -218,7 +218,7 @@ cleanup() {
         ok=0
       fi
     fi
-    for coordinator in image video recovery; do
+    for coordinator in image video transfer; do
       service=$(coordinator_service "$coordinator")
       touched_var="touched_${coordinator}_coordinator"; old_var="old_${coordinator}_coordinator"
       if (( ${!touched_var} )); then
@@ -236,7 +236,7 @@ cleanup() {
     fi
     [[ $(running_image backend) == "$old_backend" && $(running_image frontend) == "$old_frontend" ]] && mysql_healthy || ok=0
     no_local_executors || ok=0
-    for coordinator in image video recovery; do
+    for coordinator in image video transfer; do
       service=$(coordinator_service "$coordinator")
       old_var="old_${coordinator}_coordinator"
       [[ $(running_image "$service") == "${!old_var}" ]] || ok=0
@@ -271,7 +271,7 @@ old_worker_mode=$(d 30s inspect --type container --format '{{json .Config.Env}}'
 # and service labels, including stopped orphans, and refuse an unsafe migration.
 no_local_executors() {
   local service ids
-  for service in media-worker compression-worker processing-worker recovery-worker worker-thumbnail worker-processing worker-compression worker-recovery; do
+  for service in media-worker compression-worker processing-worker transfer-worker worker-thumbnail worker-processing worker-compression worker-transfer; do
     ids=$(d 30s ps --all --quiet --filter "label=com.docker.compose.project=$project" \
       --filter "label=com.docker.compose.service=$service" 2>/dev/null) || return 1
     [[ -z $ids ]] || return 1
@@ -292,28 +292,28 @@ new_frontend_tag="9drive-release/$project-frontend:$tag"
 new_worker_tag="9drive-release/$project-rendition-coordinator:$tag"
 old_image_coordinator=$(running_image rendition-image-worker) &&
   old_video_coordinator=$(running_image rendition-video-worker) &&
-  old_recovery_coordinator=$(running_image recovery-coordinator) || die 'all direct coordinators must already be running'
-for image in "$old_backend" "$old_frontend" "$old_image_coordinator" "$old_video_coordinator" "$old_recovery_coordinator"; do
+  old_transfer_coordinator=$(running_image transfer-coordinator) || die 'all direct coordinators must already be running'
+for image in "$old_backend" "$old_frontend" "$old_image_coordinator" "$old_video_coordinator" "$old_transfer_coordinator"; do
   direct_image "$image" || die 'existing stack lacks direct S3 release labels; operator migration required'
 done
 old_image_coordinator_tag="9drive-release-rollback/$project-rendition-image-worker:$tag"
 old_video_coordinator_tag="9drive-release-rollback/$project-rendition-video-worker:$tag"
-old_recovery_coordinator_tag="9drive-release-rollback/$project-recovery-coordinator:$tag"
+old_transfer_coordinator_tag="9drive-release-rollback/$project-transfer-coordinator:$tag"
 write_override "$candidate" "$new_backend_tag" "$new_frontend_tag" "" "$new_worker_tag" "$new_worker_tag" "$new_worker_tag"
 d 30s image tag "$old_backend" "$old_backend_tag" >/dev/null 2>&1 &&
   d 30s image tag "$old_frontend" "$old_frontend_tag" >/dev/null 2>&1 || die 'cannot tag original images; no app containers changed'
-for coordinator in image video recovery; do
+for coordinator in image video transfer; do
   old_var="old_${coordinator}_coordinator"; tag_var="old_${coordinator}_coordinator_tag"
   if [[ -n ${!old_var} ]]; then
     d 30s image tag "${!old_var}" "${!tag_var}" >/dev/null 2>&1 || die 'cannot tag original coordinator image'
   fi
 done
-write_override "$rollback" "$old_backend_tag" "$old_frontend_tag" "$old_backend_probe" "$old_image_coordinator_tag" "$old_video_coordinator_tag" "$old_recovery_coordinator_tag" ||
+write_override "$rollback" "$old_backend_tag" "$old_frontend_tag" "$old_backend_probe" "$old_image_coordinator_tag" "$old_video_coordinator_tag" "$old_transfer_coordinator_tag" ||
   die 'cannot preserve original launch settings; no app containers changed'
 rollback_tags="$old_backend_tag, $old_frontend_tag"
 [[ -z $old_image_coordinator ]] || rollback_tags+=", $old_image_coordinator_tag"
 [[ -z $old_video_coordinator ]] || rollback_tags+=", $old_video_coordinator_tag"
-rollback_tags+=", $old_recovery_coordinator_tag"
+rollback_tags+=", $old_transfer_coordinator_tag"
 say "rollback tags: $rollback_tags"
 say "building deployment $head (9drive $pin)"
 build_started=$SECONDS
@@ -327,7 +327,7 @@ new_backend=$(d 30s image inspect --format '{{.Id}}' "$new_backend_tag" 2>/dev/n
 for image in "$new_backend" "$new_frontend" "$new_worker"; do
   direct_image "$image" || die 'candidate is missing direct S3 release labels'
 done
-for coordinator in image video recovery; do
+for coordinator in image video transfer; do
   service=$(coordinator_service "$coordinator")
   old_var="old_${coordinator}_coordinator"
   [[ $(running_image "$service") == "${!old_var}" ]] || die 'running coordinators changed during build'
@@ -338,8 +338,8 @@ no_local_executors || die 'local executor containers appeared or cannot be inspe
 
 say "build finished in $((SECONDS - build_started))s; starting rollout"
 rollout_started=$SECONDS
-printf 'deployment=%s\n9drive=%s\nmysql=%s\nbackend=%s\nfrontend=%s\nworker-mode=%s\nrendition-image-worker=%s\nrendition-video-worker=%s\nrecovery-coordinator=%s\n' \
-  "$head" "$pin" "$mysql_id" "$old_backend" "$old_frontend" "$old_worker_mode" "$old_image_coordinator" "$old_video_coordinator" "$old_recovery_coordinator" > "$work/baseline"
+printf 'deployment=%s\n9drive=%s\nmysql=%s\nbackend=%s\nfrontend=%s\nworker-mode=%s\nrendition-image-worker=%s\nrendition-video-worker=%s\ntransfer-coordinator=%s\n' \
+  "$head" "$pin" "$mysql_id" "$old_backend" "$old_frontend" "$old_worker_mode" "$old_image_coordinator" "$old_video_coordinator" "$old_transfer_coordinator" > "$work/baseline"
 ln -sT -- "$work" "$pending" || die 'cannot persist the rollback marker'
 armed=1
 if ! unchanged backend "$old_backend" "$new_backend"; then
@@ -351,7 +351,7 @@ loopback_port backend 4000 4000 || die 'backend has unexpected port bindings'
 wait_for 4000 /ready || die 'backend /ready did not return HTTP 200'
 mysql_healthy || die 'MySQL state changed after backend rollout'
 
-for coordinator in image video recovery; do
+for coordinator in image video transfer; do
   service=$(coordinator_service "$coordinator")
   old_var="old_${coordinator}_coordinator"; touched_var="touched_${coordinator}_coordinator"
   if ! unchanged "$service" "${!old_var}" "$new_worker"; then
@@ -369,7 +369,7 @@ fi
 [[ $(running_image frontend) == "$new_frontend" ]] || die 'frontend is not running the built image'
 loopback_port frontend 80 5173 || die 'frontend has unexpected port bindings'
 wait_for 5173 / || die 'frontend smoke failed'
-[[ $(running_image backend) == "$new_backend" && $(running_image frontend) == "$new_frontend" && $(running_image rendition-image-worker) == "$new_worker" && $(running_image rendition-video-worker) == "$new_worker" && $(running_image recovery-coordinator) == "$new_worker" ]] &&
+[[ $(running_image backend) == "$new_backend" && $(running_image frontend) == "$new_frontend" && $(running_image rendition-image-worker) == "$new_worker" && $(running_image rendition-video-worker) == "$new_worker" && $(running_image transfer-coordinator) == "$new_worker" ]] &&
   probe 4000 /ready && probe 5173 /api/ready && mysql_healthy || die 'final app image or readiness checks failed'
 no_local_executors || die 'local executor containers exist or cannot be inspected'
 committed=1

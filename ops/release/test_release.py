@@ -10,7 +10,7 @@ import sys
 
 SCRIPT = Path(__file__).with_name('deploy.sh')
 NAME = 'fixture'
-COORDINATORS = ['rendition-image-worker', 'rendition-video-worker', 'recovery-coordinator']
+COORDINATORS = ['rendition-image-worker', 'rendition-video-worker', 'transfer-coordinator']
 SERVICES = ['backend', *COORDINATORS, 'frontend']
 IDS = {name.replace('-', '_'): str(i) * 64 for i, name in enumerate(['mysql', *SERVICES])}
 OLD = dict(backend='sha256:' + 'a' * 64, frontend='sha256:' + 'b' * 64)
@@ -84,14 +84,14 @@ def fake_command():
                     assert f'old-{service}' in override.read_text()
                 if release == 'rollback' and service == 'backend' and case == 'rollback_failure':
                     return 1
-                if release == 'rollback' and service == 'recovery-coordinator' and case == 'recovery_rollback_failure':
+                if release == 'rollback' and service == 'transfer-coordinator' and case == 'transfer_rollback_failure':
                     return 1
                 db['images'][key] = db['tags'][images[key]]
                 db['containers'][key] = IDS[key]
                 db_file.write_text(json.dumps(db))
                 if release == 'candidate' and case == f'{service}_failure' and service in COORDINATORS:
                     return 1
-                if release == 'candidate' and service == 'frontend' and case in ('partial_up_failure', 'recovery_rollback_failure'):
+                if release == 'candidate' and service == 'frontend' and case in ('partial_up_failure', 'transfer_rollback_failure'):
                     return 1
             else:
                 raise AssertionError(opts)
@@ -230,7 +230,7 @@ class DeployTests(unittest.TestCase):
         containers = dict(IDS)
         images = dict(OLD)
         if case == 'missing_coordinator':
-            containers.pop('recovery_coordinator')
+            containers.pop('transfer_coordinator')
         (self.base / 'docker.json').write_text(json.dumps(dict(
             case=case, containers=containers, mysql_health=mysql_health, images=images, tags={}, mode=mode, old_mode=old_mode, running_mode=old_mode)))
 
@@ -322,12 +322,12 @@ class DeployTests(unittest.TestCase):
                 self.assertEqual(self.ups()[start:], [f'up {phase} {svc}' for phase in ('candidate', 'rollback') for svc in touched])
                 self.check_images(OLD)
 
-    def test_recovery_rollback_failure_preserves_journal(self):
-        self.configure('recovery_rollback_failure')
+    def test_transfer_rollback_failure_preserves_journal(self):
+        self.configure('transfer_rollback_failure')
         self.assertIn('rollback incomplete or unhealthy', self.invoke().stderr)
         pending = self.state / f'{NAME}.pending'
-        self.assertIn('recovery-coordinator:', (pending / 'rollback.yml').read_text())
-        self.assertIn('recovery-coordinator=' + OLD['recovery_coordinator'], (pending / 'baseline').read_text())
+        self.assertIn('transfer-coordinator:', (pending / 'rollback.yml').read_text())
+        self.assertIn('transfer-coordinator=' + OLD['transfer_coordinator'], (pending / 'baseline').read_text())
 
     def test_failed_rollback_blocks_another_release(self):
         self.configure('rollback_failure')
