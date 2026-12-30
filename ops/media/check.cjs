@@ -168,6 +168,23 @@ function runSourceChecks() {
   for (const prefix of ['api', 'files', 'public', 'worker']) {
     if (!denylist.includes(prefix)) fail(`PWA navigation fallback does not exclude ${prefix}`)
   }
+  if (!/\binjectRegister\s*:\s*false\b/.test(pwa)) {
+    fail('PWA must register manually so update checks bypass the HTTP cache')
+  }
+  const mainTsx = readFileSync(path.join(root, '9drive/frontend/src/main.tsx'), 'utf8')
+  if (!mainTsx.includes('registerServiceWorker')) {
+    fail('frontend must register the service worker with periodic update checks')
+  }
+  const frontNginx = readFileSync(path.join(root, '9drive/frontend/nginx.conf'), 'utf8')
+  if (!/location\s*=\s*\/sw\.js\s*\{[^}]*add_header\s+Cache-Control\s+"no-cache"/.test(frontNginx)) {
+    fail('frontend nginx must serve /sw.js with Cache-Control no-cache')
+  }
+  if (!/location\s*=\s*\/index\.html\s*\{[^}]*add_header\s+Cache-Control\s+"no-cache"/.test(frontNginx)) {
+    fail('frontend nginx must serve index.html with Cache-Control no-cache')
+  }
+  if (!/location\s+\/assets\/\s*\{[^}]*add_header\s+Cache-Control[^;]*immutable/.test(frontNginx)) {
+    fail('frontend nginx must cache hashed /assets/ as immutable')
+  }
 }
 
 try {
