@@ -1,6 +1,6 @@
 # Tujuan aktif — thumbnail instan dan preview cepat setelah migrasi direct S3
 
-**Rilis 30 Desember 2026 WIB.** Revisi aplikasi, paket kontrol Ono, frontend, keenam worker eksternal dan pin Colab adalah `3e11dd9c26700cfe7545b051f25574531de0b459`. Jangan mengulang rilis atau memulai backfill untuk verifikasi.
+**Rilis 30 Desember 2026 WIB.** Revisi aplikasi, paket kontrol Ono, frontend, keenam worker eksternal dan pin Colab adalah `17b3387725fbf843b6523e6df1cf840209b75520`. Jangan mengulang rilis atau memulai backfill untuk verifikasi.
 
 ## Replika thumbnail privat
 
