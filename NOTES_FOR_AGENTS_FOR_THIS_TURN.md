@@ -1,10 +1,16 @@
 # Tujuan aktif — thumbnail instan dan preview cepat setelah migrasi direct S3
 
-**Selesai dan aktif pada 30 Desember 2026 WIB.** Aplikasi, paket kontrol Ono, frontend, keenam worker eksternal dan pin Colab memakai revisi `e335b7bb1abfe1be7d151fbb1bfe967efae9de2b`. Tujuannya mempercepat pembukaan folder, perpindahan halaman, kembali ke galeri dan refresh setelah migrasi direct S3. Catatan ini menggantikan tugas migrasi sebelumnya. Jangan ulangi rilis atau memulai backfill untuk verifikasi.
+**Rilis 30 Desember 2026 WIB.** Revisi aplikasi, paket kontrol Ono, frontend, keenam worker eksternal dan pin Colab adalah `33a6c87248994f4d4fc1660779966068e0c9187a`. Jangan mengulang rilis atau memulai backfill untuk verifikasi.
 
 ## Replika thumbnail privat
 
-Revisi `8789ebf3fa4c0f0af2c7f625a3aabfce0dda321c` mendukung replika privat hanya untuk thumbnail WebP yang sudah selesai dan terverifikasi. Pengaturan bawaan menonaktifkan fitur ini. Pisahkan aktivasi baca dan tulis dari backfill. Lihat [desain dan batasnya](9drive/docs/storage/thumbnail-replicas.md). Catatan rilis dan pengukuran di bawah merekam rilis sebelumnya.
+Ono menyajikan salinan WebP privat yang sudah selesai dan terverifikasi. Baca dan tulis diaktifkan untuk Gallery dan People dengan batas masing-masing 384 MiB dan 128 MiB. Sisakan ruang bebas minimal 2 GiB. Worker menyalin hasil publikasi baru dan thumbnail yang diminta. Backfill massal tetap nonaktif. Objek S3 dan bukti publikasi di MySQL tetap menjadi acuan. Lihat [desain dan batasnya](9drive/docs/storage/thumbnail-replicas.md).
+
+Worker membaca objek dengan versi atau `If-Match` bertanda tangan. Jika penyimpanan mengembalikan ETag berupa dua tanda kutip kosong pada pembacaan bersyarat, waktu modifikasi harus sama persis dengan bukti terverifikasi. Ukuran dan SHA-256 selalu diperiksa. ETag berbeda ditolak.
+
+## Riwayat optimasi direct S3
+
+Catatan dan hasil pengukuran berikut berasal dari rilis `e335b7bb` sebelum aktivasi replika privat. Angka tersebut tidak mengukur performa rilis baru.
 
 ## Titik awal
 
@@ -36,7 +42,7 @@ Revisi `8789ebf3fa4c0f0af2c7f625a3aabfce0dda321c` mendukung replika privat hanya
 - Periksa kedua status Git. Jangan mengubah pekerjaan pengguna yang tidak terkait. Jika merilis, publikasikan commit aplikasi lebih dulu lalu perbarui pointer deployment. Pisahkan operasi rilis dari validasi. Jangan jadikan penyelesaian backfill sebagai syarat rilis.
 - Beri pembaruan singkat dalam bahasa Indonesia. Jaga fokus pada tujuan ini, tanpa menambah putaran review agen.
 
-## Progres saat ini
+## Progres rilis `e335b7bb`
 
 - [x] Audit jalur sebelum dan sesudah migrasi serta pengukuran lokal awal.
 - [x] Identitas thumbnail dan izin batch `/files/batch/thumbnails` (maksimum 40). Cache RAM 64 MiB atau 24 MiB, IndexedDB 256 MiB atau 64 MiB. Cek ulang revisi dan SHA-256. Benchmark Chromium desktop awal menunjukkan satu batch dan nol transfer gambar setelah hard refresh.
@@ -51,7 +57,7 @@ Revisi `8789ebf3fa4c0f0af2c7f625a3aabfce0dda321c` mendukung replika privat hanya
 - [x] Rilis aplikasi dipublikasikan lebih dulu. Paket native dari ekspor bersih dan worker dari revisi yang sama lulus dua E2E lokal. Multipart 18.443.536 byte menggunakan dua PUT. Sumber bertanggal dan provider tanpa balasan checksum diverifikasi ulang di worker. Tidak ada decoder, FFmpeg, Sharp atau kompresor di paket kontrol.
 - [x] Backup terlindungi mencakup 54 tabel metadata, konfigurasi dan lokasi rilis sebelumnya. Tidak ada perubahan skema. Keempat layanan Ono dan enam worker soy-wb aktif pada revisi yang benar tanpa restart saat pemeriksaan. API, index lokal dan HTTPS, sertifikat tunnel recovery dan heartbeat sesuai izin sudah diperiksa. Worker melanjutkan tugas di latar belakang.
 
-## Pengukuran paket yang dirilis
+## Pengukuran paket `e335b7bb`
 
 Median tiga percobaan per versi dan perangkat di Chromium, dengan 240 item dan latensi gambar tiruan 75 ms. Hasil berikut menggambarkan fixture lokal. Performa jaringan produksi bergantung pada perangkat, latensi Ono, CORS dan S3.
 
