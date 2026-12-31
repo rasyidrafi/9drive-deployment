@@ -40,7 +40,8 @@ Use the same settings across processes. Recreate all after profile changes. Thes
 | `RENDITION_EVICTION_GRACE_MS` | `7200000` | Minimum time since last access before eviction, even over quota. |
 | `RENDITION_CLEANUP_INTERVAL_MS` | `300000` | Interval between cleanup passes per worker. |
 | `RENDITION_CLEANUP_BATCH` | `100` | Maximum artifacts evicted in one pass. |
-| `RENDITION_IMAGE_BACKFILL` | `false` | Set exactly `true` to enable image-only backfill. Video backfill is never automatic. |
+| `RENDITION_IMAGE_BACKFILL` | `false` | Set exactly `true` to enable image-only backfill. Does not enable video backfill. |
+| `RENDITION_VIDEO_BACKFILL_ONCE` | `false` | On the video dispatcher, set to `true` to queue missing renditions for current, published Compression results once per playback policy. Uses reserved background capacity, checkpoints on disk, and does not rewrite video files. |
 | `RENDITION_BACKFILL_INTERVAL_MS` | `30000` | Minimum interval between backfill pages, when interactive work is idle. |
 | `RENDITION_BACKFILL_BATCH` | `25` | Maximum files per page (1–200). |
 | `RENDITION_BACKFILL_RESCAN_MS` | `86400000` | Delay after a completed full scan before starting another. |
