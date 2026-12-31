@@ -9,6 +9,12 @@ import sys
 
 
 SCRIPT = Path(__file__).with_name('deploy.sh')
+DRAIN_SCRIPT = Path(__file__).with_name('check-drain.sh')
+DRAIN_LABELS = [
+    'processing_jobs', 'ai_jobs', 'media_jobs', 'compression_jobs', 'archive_jobs',
+    'thumbnail_replica_queue', 'upload_sessions_busy', 'file_verifications',
+    'compression_output_verifications', 'private_artifact_verifications',
+]
 NAME = 'fixture'
 COORDINATORS = ['rendition-image-worker', 'rendition-video-worker', 'transfer-coordinator']
 SERVICES = ['backend', *COORDINATORS, 'frontend']
@@ -108,6 +114,10 @@ def fake_command():
                 print('<no value>')
             else:
                 print('direct-s3-v1')
+        elif args[0] == 'cp':
+            assert len(args) == 3 and args[1].endswith(':/coordinator/server.crt'), args
+            assert args[1].startswith(IDS['transfer_coordinator'] + ':')
+            Path(args[2]).write_text('fixture-transfer-cert')
         elif args[:3] == ['inspect', '--type', 'container']:
             service = next(k for k, v in db['containers'].items() if v == args[-1])
             if args[-2] == '{{json .Config.Env}}':
@@ -120,6 +130,15 @@ def fake_command():
                 print(json.dumps([command]))
             elif 'config-hash' in args[-2]:
                 print('9drive-release/fixture-' + service + ':last', 'a' * 64)
+            elif '.State.Pid' in args[-2]:
+                assert '.State.Health' in args[-2]
+                key = service.replace('-', '_')
+                if case == 'coordinator_process_failure' and service == 'rendition_image_worker' and db['images'][key] == NEW[key]:
+                    print('stopped')
+                elif case == 'coordinator_unhealthy' and service == 'transfer_coordinator' and db['images'][key] == NEW[key]:
+                    print('1234 unhealthy')
+                else:
+                    print('1234 none')
             elif service == 'mysql':
                 assert '.State.Health.Status' in args[-2]
                 print(db['mysql_health'])
@@ -139,26 +158,47 @@ def fake_command():
     elif cmd == 'curl':
         output = Path(args[args.index('--output') + 1])
         url = args[-1]
-        assert url.startswith('http://127.0.0.1:')
-        status, body = '200', '<div id="root"></div>'
-        if url.endswith(':4000/ready'):
-            phase = 'new' if db['images']['backend'] == NEW['backend'] else 'old'
-            log(directory, f'ready {phase}')
-            if phase == 'old' and case == 'missing_ready':
-                status = '404'
-            if phase == 'new' and case in ('ready_failure', 'rollback_failure'):
-                status = '503'
-        elif url.endswith(':5173/api/ready'):
-            body = '{"status":"ok"}'
-            if case == 'proxy_failure' and db['images']['frontend'] == NEW['frontend']:
-                body = '<div id="root"></div>'  # misleading 200 SPA fallback
-        elif url.endswith(':5173/'):
-            phase = 'new' if db['images']['frontend'] == NEW['frontend'] else 'old'
-            log(directory, f'frontend {phase}')
-            if phase == 'new' and case == 'frontend_failure':
-                body = 'not the 9Drive app'
+        if url.startswith('https://127.0.0.1:9417/'):
+            assert url == 'https://127.0.0.1:9417/verification/renew'
+            assert args[args.index('--proto') + 1] == '=https'
+            assert args[args.index('--noproxy') + 1] == '*'
+            assert '--header' not in args and '--data' not in args
+            cert = Path(args[args.index('--cacert') + 1])
+            assert cert.read_text() == 'fixture-transfer-cert'
+            phase = 'new' if db['images']['transfer_coordinator'] == NEW['transfer_coordinator'] else 'old'
+            log(directory, f'transfer-probe {phase}')
+            status, body = '401', '{"code":"PROCESSING_AUTH","message":"Processing worker authentication failed."}'
+            if case == 'transfer_probe_failure' and phase == 'new':
+                status, body = '503', '{"status":"error"}'
+            elif case == 'transfer_probe_auth_failure' and phase == 'new':
+                body = '{"code":"OTHER","message":"Unexpected."}'
+            elif case == 'old_transfer_probe_failure' and phase == 'old':
+                status, body = '503', '{"status":"error"}'
+            elif case == 'transfer_rollback_probe_failure' and phase == 'old':
+                events = directory / 'events'
+                if events.exists() and 'up candidate' in events.read_text():
+                    status, body = '503', '{"status":"error"}'
         else:
-            raise AssertionError(url)
+            assert url.startswith('http://127.0.0.1:'), url
+            status, body = '200', '<div id="root"></div>'
+            if url.endswith(':4000/ready'):
+                phase = 'new' if db['images']['backend'] == NEW['backend'] else 'old'
+                log(directory, f'ready {phase}')
+                if phase == 'old' and case == 'missing_ready':
+                    status = '404'
+                if phase == 'new' and case in ('ready_failure', 'rollback_failure'):
+                    status = '503'
+            elif url.endswith(':5173/api/ready'):
+                body = '{"status":"ok"}'
+                if case == 'proxy_failure' and db['images']['frontend'] == NEW['frontend']:
+                    body = '<div id="root"></div>'  # misleading 200 SPA fallback
+            elif url.endswith(':5173/'):
+                phase = 'new' if db['images']['frontend'] == NEW['frontend'] else 'old'
+                log(directory, f'frontend {phase}')
+                if phase == 'new' and case in ('frontend_failure', 'transfer_rollback_probe_failure'):
+                    body = 'not the 9Drive app'
+            else:
+                raise AssertionError(url)
         output.write_text(body)
         print(status, end='')
     else:
@@ -260,7 +300,53 @@ class DeployTests(unittest.TestCase):
         self.check_images(NEW)
         self.assertEqual(self.ups(), ['up candidate ' + service for service in SERVICES])
         self.assertLess(self.events().index('ready new'), self.events().index('up candidate rendition-image-worker'))
+        self.assertEqual(self.events().count('transfer-probe old'), 1)
+        self.assertEqual(self.events().count('transfer-probe new'), 2)
         self.assertFalse((self.state / f'{NAME}.pending').exists())
+
+    def test_coordinator_process_failure_rolls_back_touched_services(self):
+        self.configure('coordinator_process_failure')
+        run = self.invoke()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('rendition-image-worker did not pass readiness checks', run.stderr)
+        self.assertEqual(self.ups(), [f'up {phase} {name}' for phase in ('candidate', 'rollback') for name in SERVICES[:2]])
+        self.check_images(OLD)
+
+    def test_transfer_unhealthy_healthcheck_fails_readiness(self):
+        self.configure('coordinator_unhealthy')
+        run = self.invoke()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('transfer-coordinator did not pass readiness checks', run.stderr)
+        self.check_images(OLD)
+
+    def test_transfer_ready_auth_contract_failure_rolls_back(self):
+        for case in ('transfer_probe_failure', 'transfer_probe_auth_failure'):
+            with self.subTest(case=case):
+                self.configure(case)
+                start = len(self.ups())
+                run = self.invoke()
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn('transfer-coordinator did not pass readiness checks', run.stderr)
+                self.assertEqual(self.ups()[start:], [f'up {phase} {name}' for phase in ('candidate', 'rollback') for name in SERVICES[:4]])
+                self.check_images(OLD)
+
+    def test_existing_transfer_must_pass_readiness_before_build(self):
+        self.configure('old_transfer_probe_failure')
+        run = self.invoke()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('existing transfer-coordinator did not pass readiness checks', run.stderr)
+        self.assertNotIn('build', self.events())
+        self.assertEqual(self.ups(), [])
+
+    def test_rollback_fails_when_restored_transfer_is_not_ready(self):
+        self.configure('transfer_rollback_probe_failure')
+        run = self.invoke()
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn('rollback incomplete or unhealthy', run.stderr)
+        pending = self.state / f'{NAME}.pending'
+        self.assertIn('transfer-coordinator:', (pending / 'rollback.yml').read_text())
+        self.assertIn('transfer-probe old', self.events())
+        self.assertIn('up rollback transfer-coordinator', self.events())
 
     def test_cached_release_still_probes_without_restarting(self):
         self.configure('unchanged')
@@ -399,6 +485,105 @@ class DeployTests(unittest.TestCase):
         self.configure('success', old_mode='hybrid')
         self.assertIn('previous backend is not external-only', self.invoke().stderr)
         self.assertNotIn('build', self.events())
+
+
+class CheckDrainTests(unittest.TestCase):
+    def setUp(self):
+        fixture = tempfile.TemporaryDirectory(prefix='9drive-drain-test-')
+        self.addCleanup(fixture.cleanup)
+        self.base = Path(fixture.name)
+        self.bin = self.base / 'bin'
+        self.bin.mkdir()
+        self.query = self.base / 'query.sql'
+        self.rows = self.base / 'rows.tsv'
+        self.fail = self.base / 'fail'
+        ssh = self.bin / 'ssh'
+        ssh.write_text(
+            '#!/bin/sh\n'
+            'cat > "$CHECK_DRAIN_QUERY"\n'
+            'if [ -f "$CHECK_DRAIN_FAIL" ]; then echo synthetic-failure >&2; exit 255; fi\n'
+            'cat "$CHECK_DRAIN_ROWS"\n'
+        )
+        ssh.chmod(0o700)
+        self.env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}',
+                        CHECK_DRAIN_QUERY=str(self.query), CHECK_DRAIN_ROWS=str(self.rows),
+                        CHECK_DRAIN_FAIL=str(self.fail))
+
+    def configure(self, counts=None):
+        counts = counts or {}
+        self.rows.write_text('\n'.join(f'{label}\t{counts.get(label, 0)}' for label in DRAIN_LABELS))
+
+    def invoke(self, *args):
+        return subprocess.run(['bash', str(DRAIN_SCRIPT), *args], env=self.env,
+                              capture_output=True, text=True, timeout=10)
+
+    def test_zero_leases_queries_real_in_flight_work_and_tolerates_older_schemas(self):
+        self.configure()
+        run = self.invoke()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('check-drain: drained (0 active leases)', run.stdout)
+        for label in DRAIN_LABELS:
+            self.assertIn(f'active-leases {label}=0', run.stdout)
+        query = self.query.read_text()
+        upload_select = next(line for line in query.splitlines() if 'SELECT "upload_sessions_busy"' in line)
+        self.assertIn('status = "s3_busy"', upload_select)
+        self.assertIn('s3_updated_at > UTC_TIMESTAMP(3) - INTERVAL 900 SECOND', upload_select)
+        self.assertNotIn('s3_multipart', upload_select)
+        self.assertNotIn('FROM upload_sessions WHERE status = "active"', query)
+        self.assertIn('verify_after > UTC_TIMESTAMP(3)', query)
+        self.assertIn('outputVerifyAfter > UTC_TIMESTAMP(3)', query)
+        self.assertIn('private_artifact_verifications', query)
+        self.assertGreaterEqual(query.count('information_schema.columns'), len(DRAIN_LABELS))
+        self.assertGreaterEqual(query.count('PREPARE check_drain FROM @sql'), len(DRAIN_LABELS))
+        self.assertGreaterEqual(query.count('DEALLOCATE PREPARE check_drain'), len(DRAIN_LABELS))
+        for label in ('thumbnail_replica_queue', 'upload_sessions_busy', 'compression_output_verifications', 'private_artifact_verifications'):
+            self.assertIn(f"'SELECT \"{label}\", 0'", query)
+
+    def test_any_in_flight_lease_blocks_deploy(self):
+        for label in ('upload_sessions_busy', 'file_verifications',
+                      'compression_output_verifications', 'private_artifact_verifications'):
+            with self.subTest(label=label):
+                self.configure({label: 1})
+                run = self.invoke()
+                self.assertEqual(run.returncode, 1, run.stderr)
+                self.assertIn(f'active-leases {label}=1', run.stdout)
+                self.assertIn('check-drain: NOT drained (1 active leases)', run.stderr)
+
+    def test_invalid_or_incomplete_results_fail_closed(self):
+        self.configure()
+        valid = self.rows.read_text()
+        cases = [
+            ('\n'.join(valid.splitlines()[:-1]), 'incomplete lease results'),
+            (valid.replace('\t0', '\tunknown', 1), 'invalid lease results'),
+            (valid.replace('\t0', '\t0\textra', 1), 'invalid lease results'),
+            (valid.replace('processing_jobs', 'wrong_table', 1), 'invalid lease results'),
+        ]
+        for content, reason in cases:
+            with self.subTest(reason=reason):
+                self.rows.write_text(content)
+                run = self.invoke()
+                self.assertEqual(run.returncode, 2)
+                self.assertIn(f'check-drain: {reason}', run.stderr)
+
+    def test_database_read_failure_and_bad_usage_exit_2(self):
+        self.configure()
+        self.fail.touch()
+        run = self.invoke()
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('cannot read Bull database', run.stderr)
+        self.fail.unlink()
+        run = self.invoke('bad')
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('usage: check-drain.sh [bull|ono]', run.stderr)
+        run = self.invoke('bull', 'extra')
+        self.assertEqual(run.returncode, 2)
+        self.assertIn('usage: check-drain.sh [bull|ono]', run.stderr)
+
+    def test_release_scripts_pass_bash_syntax_check(self):
+        for script in (SCRIPT, DRAIN_SCRIPT):
+            with self.subTest(script=script.name):
+                run = subprocess.run(['bash', '-n', str(script)], capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.returncode, 0, run.stderr)
 
 
 if __name__ == '__main__':

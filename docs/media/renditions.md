@@ -9,6 +9,8 @@ Start one image and one video coordinator with the API. They share a private `RE
 3. For each output, request a scoped URL and upload directly to S3. Acknowledge its digest, size and name. When storage omits SHA-256, the executor reads back the exact generation and verifies it before acknowledgment. Publication rechecks permissions, source generation, lease and receipt references.
 4. The signed [playback path](playback.md) is available once the coordinator publishes the manifest. A small healthy image may reuse the original. Signed URLs expire; the receipts do not. With the current coordinator, a missing local publication can trigger a fresh upload even if its objects are still on S3. Recover the publication before allowing work to claim the affected renditions.
 
+The TypeScript processing worker overlaps up to two video outputs per job, with two transfer slots shared across its process. It obtains a slot before signing and serializes control requests within the job. It publishes only after all acknowledgements succeed. The cap is not shared across worker processes or hosts, and each output still needs its own sign, PUT and acknowledgement, plus a direct readback when required. Measure those stages separately before increasing worker concurrency.
+
 ## Queue and storage
 
 A foreground request can promote a backfill entry. Monitor queue capacity, worker heartbeat and the storage account's free space. Private S3 artifacts remain subject to source deletion and storage retention. Ensure enough scratch on the external worker for the source, intermediate files and outputs.

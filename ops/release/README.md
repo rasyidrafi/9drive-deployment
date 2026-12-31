@@ -10,7 +10,7 @@ The move to external workers requires a coordinated upgrade. Drain uploads and l
 
 The native 9Drive control plane runs on Bull. The external workers remain on soy-wb: compression, processing, thumbnail and transfer use Bun directly on the host; AI and face use their existing host Python environment. The `9drive-ono-*` worker unit names are historical. The committed thumbnail and transfer SSH tunnel units connect to Bull.
 
-`check-drain.sh` targets Bull by default and reads MySQL in its existing loopback-only container. Only use `check-drain.sh ono` when explicitly inspecting the retired host. Hold the deploy lock and require a complete, zero-lease result before stopping workers or the API. Verify process working directories for all four control services and all six workers against the exact published app revision after switching. Keep the previous release and protected metadata backups; do not resurrect the old host against stale state.
+`check-drain.sh` targets Bull by default and reads MySQL in its existing loopback-only container. Only use `check-drain.sh ono` when explicitly inspecting the retired host. Hold the deploy lock, quiesce new admissions and claims, and require a complete, zero-lease result before stopping workers or the API. The check is a snapshot, not a barrier to new leases. It counts fresh `upload_sessions.s3_busy` rows within the 15-minute upload lease, not idle `s3_multipart` sessions. For active S3 files and artifacts, it also conservatively counts future timestamps in `files.verify_after`, `compression_jobs.outputVerifyAfter` and `private_artifacts.verify_after`: these fields store both leases and retry delays, so a deferred retry may temporarily block the check. Schema checks guard optional tables and columns, so a previous release's schema or an empty install reports zero for absent work instead of failing. Verify process working directories for all four control services and all six workers against the exact published app revision after switching. Keep the previous release and protected metadata backups; do not resurrect the old host against stale state.
 
 For a control-host migration or database restore, follow the [rendition backup and restore checklist](../../docs/media/renditions.md#backup-and-host-moves). A MySQL snapshot alone cannot restore Preview readiness. Do not enable traffic or processing claims on a destination with a blank rendition publication directory when the source had existing publications.
 
@@ -32,7 +32,7 @@ ops/release/deploy.sh --project 9drive-deployment \
   --env-file /srv/9drive/config/production.env
 ```
 
-Optionally use `--expected-sha` to pin the deployment commit. The script records the previous images, builds the frontend and control services, checks backend readiness, replaces the coordinators and refreshes frontend nginx when needed. It verifies HTML, proxied readiness, image identities and the original MySQL container. It cannot undo database migrations, configuration changes or provider writes.
+Optionally use `--expected-sha` to pin the deployment commit. The script records the previous images, builds the frontend and control services, checks backend readiness, replaces the coordinators and refreshes frontend nginx when needed. It verifies HTML, proxied readiness, image identities and the original MySQL container. It also checks each coordinator's expected image and running process (and configured health status when present). The transfer coordinator exposes no non-mutating health endpoint; its functional routes either require worker credentials or mutate leases, so the gate copies its mounted `/coordinator/server.crt` into the private work directory and makes a bounded TLS request to `GET /verification/renew` without credentials. A `401` with `PROCESSING_AUTH` proves the pinned certificate listener and auth boundary are alive without mutating state; it does not replace worker heartbeat/claim authorization checks. The same process and socket/auth contract is required for preflight and rollback. It cannot undo database migrations, configuration changes or provider writes.
 
 ## Optional GitHub Actions deployment
 
@@ -45,7 +45,7 @@ Optionally use `--expected-sha` to pin the deployment commit. The script records
 
 A surviving `<project>.pending` symlink points to a private baseline and rollback override and blocks the next release. Disable automated deployment before investigating. Confirm there is no active release and take the same host lock. Check image IDs and schema compatibility before any operator recovery. Keep the baseline, configuration and original checkout available.
 
-Restore only compatible control services, starting with the backend. Check `/ready`, image IDs, coordinator status, proxied readiness, frontend shell and the MySQL identity before clearing a pending marker. Reconcile external workers independently. Leave the marker and investigate if any checks fail.
+Restore only compatible control services, starting with the backend. Check `/ready`, image IDs, coordinator process/health and transfer TLS auth readiness, proxied readiness, frontend shell and the MySQL identity before clearing a pending marker. Reconcile external workers independently. Leave the marker and investigate if any checks fail.
 
 ## Offline tests
 
@@ -53,5 +53,6 @@ The scripted tests use simulated commands and synthetic configuration. See [host
 
 ```sh
 bash -n ops/release/deploy.sh
+bash -n ops/release/check-drain.sh
 python3 ops/release/test_release.py -v
 ```

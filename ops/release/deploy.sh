@@ -114,6 +114,39 @@ loopback_port() {
   actual=$(c 30s '' port "$1" "$2" 2>/dev/null) || return 1
   [[ $actual == "127.0.0.1:$3" ]]
 }
+coordinator_live() {
+  local service=$1 expected=$2 id state pid health
+  [[ -n $expected && $(running_image "$service") == "$expected" ]] || return 1
+  id=$(container "$service") || return 1
+  state=$(d 30s inspect --type container --format \
+    '{{if .State.Running}}{{.State.Pid}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}{{else}}stopped{{end}}' "$id" 2>/dev/null) || return 1
+  read -r pid health <<< "$state" || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ && ( $health == none || $health == healthy ) ]]
+}
+transfer_probe() {
+  local id status
+  id=$(container transfer-coordinator) || return 1
+  rm -f -- "$work/transfer.crt" "$work/transfer-probe"
+  d 10s cp "$id:/coordinator/server.crt" "$work/transfer.crt" >/dev/null 2>&1 || return 1
+  status=$(env -i PATH="$PATH" curl --disable --noproxy '*' --proto '=https' \
+    --cacert "$work/transfer.crt" --silent --connect-timeout 2 --max-time 4 \
+    --output "$work/transfer-probe" --write-out '%{http_code}' \
+    "https://127.0.0.1:9417/verification/renew") || return 1
+  [[ $status == 401 ]] && grep -Eq '"code"[[:space:]]*:[[:space:]]*"PROCESSING_AUTH"' "$work/transfer-probe"
+}
+coordinator_ready() {
+  local service=$1 expected=$2
+  coordinator_live "$service" "$expected" || return 1
+  [[ $service != transfer-coordinator ]] || transfer_probe
+}
+wait_for_coordinator() {
+  local service=$1 expected=$2 attempt
+  for (( attempt=1; attempt<=20; attempt++ )); do
+    if coordinator_ready "$service" "$expected"; then return 0; fi
+    if (( attempt <= 8 )); then sleep 0.5; elif (( attempt < 20 )); then sleep 1; fi
+  done
+  return 1
+}
 http_status() {
   env -i PATH="$PATH" curl --disable --noproxy '*' --proto '=http' --silent \
     --connect-timeout 2 --max-time 4 --output "$work/probe" --write-out '%{http_code}' \
@@ -222,7 +255,7 @@ cleanup() {
       service=$(coordinator_service "$coordinator")
       touched_var="touched_${coordinator}_coordinator"; old_var="old_${coordinator}_coordinator"
       if (( ${!touched_var} )); then
-        recreate "$rollback" "$service" && [[ $(running_image "$service") == "${!old_var}" ]] || ok=0
+        recreate "$rollback" "$service" && wait_for_coordinator "$service" "${!old_var}" || ok=0
       fi
     done
     # nginx resolves the backend address at startup. A backend-only rollback
@@ -239,7 +272,7 @@ cleanup() {
     for coordinator in image video transfer; do
       service=$(coordinator_service "$coordinator")
       old_var="old_${coordinator}_coordinator"
-      [[ $(running_image "$service") == "${!old_var}" ]] || ok=0
+      [[ $(running_image "$service") == "${!old_var}" ]] && coordinator_ready "$service" "${!old_var}" || ok=0
     done
     if (( ! ok )); then
       say "rollback incomplete or unhealthy; preserve $pending and follow the recovery runbook"
@@ -295,6 +328,11 @@ old_image_coordinator=$(running_image rendition-image-worker) &&
   old_transfer_coordinator=$(running_image transfer-coordinator) || die 'all direct coordinators must already be running'
 for image in "$old_backend" "$old_frontend" "$old_image_coordinator" "$old_video_coordinator" "$old_transfer_coordinator"; do
   direct_image "$image" || die 'existing stack lacks direct S3 release labels; operator migration required'
+done
+for coordinator in image video transfer; do
+  service=$(coordinator_service "$coordinator")
+  old_var="old_${coordinator}_coordinator"
+  wait_for_coordinator "$service" "${!old_var}" || die "existing $service did not pass readiness checks"
 done
 old_image_coordinator_tag="9drive-release-rollback/$project-rendition-image-worker:$tag"
 old_video_coordinator_tag="9drive-release-rollback/$project-rendition-video-worker:$tag"
@@ -359,6 +397,7 @@ for coordinator in image video transfer; do
     recreate "$candidate" "$service" || die "$service recreate failed"
   fi
   [[ $(running_image "$service") == "$new_worker" ]] || die "$service is not running the built image"
+  wait_for_coordinator "$service" "$new_worker" || die "$service did not pass readiness checks"
   mysql_healthy || die 'MySQL state changed after coordinator rollout'
 done
 
@@ -369,6 +408,10 @@ fi
 [[ $(running_image frontend) == "$new_frontend" ]] || die 'frontend is not running the built image'
 loopback_port frontend 80 5173 || die 'frontend has unexpected port bindings'
 wait_for 5173 / || die 'frontend smoke failed'
+for coordinator in image video transfer; do
+  service=$(coordinator_service "$coordinator")
+  coordinator_ready "$service" "$new_worker" || die "$service readiness changed after rollout"
+done
 [[ $(running_image backend) == "$new_backend" && $(running_image frontend) == "$new_frontend" && $(running_image rendition-image-worker) == "$new_worker" && $(running_image rendition-video-worker) == "$new_worker" && $(running_image transfer-coordinator) == "$new_worker" ]] &&
   probe 4000 /ready && probe 5173 /api/ready && mysql_healthy || die 'final app image or readiness checks failed'
 no_local_executors || die 'local executor containers exist or cannot be inspected'
