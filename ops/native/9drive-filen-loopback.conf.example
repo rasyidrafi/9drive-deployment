@@ -1,9 +1,20 @@
+log_format filen_loopback '$time_iso8601 $request_method $filen_loopback_listing $status $upstream_status $request_time $upstream_response_time';
+map $args $filen_loopback_listing {
+  default 0;
+  "~*(^|&)list-type=2(&|$)" 1;
+}
+map "$filen_loopback_listing:$status" $filen_loopback_loggable {
+  default 0;
+  ~^1: 1;
+  ~:(499|5[0-9][0-9])$ 1;
+}
+
 server {
   listen 127.0.0.1:443 ssl;
   server_name __FILEN_S3_HOST__;
   ssl_certificate /etc/9drive/filen-tls/fullchain.pem;
   ssl_certificate_key /etc/9drive/filen-tls/privkey.pem;
-  access_log off;
+  access_log /var/log/nginx/9drive-filen-loopback-access.log filen_loopback if=$filen_loopback_loggable;
   error_log /var/log/nginx/9drive-filen-loopback.log crit;
   client_max_body_size 0;
   location / {
@@ -12,6 +23,9 @@ server {
     proxy_set_header Connection "";
     proxy_buffering off;
     proxy_request_buffering off;
+    # The local relay must not cut off Filen before the caller's S3 deadline.
+    proxy_send_timeout 660s;
+    proxy_read_timeout 660s;
     proxy_pass http://127.0.0.1:8334;
   }
 }

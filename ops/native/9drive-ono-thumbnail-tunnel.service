@@ -2,7 +2,8 @@
 Description=9Drive private thumbnail replica transport to Bull
 
 [Service]
-ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=15 -L 127.0.0.1:19418:127.0.0.1:9418 bull
+Slice=app-9driveworkers.slice
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o ControlPath=none -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=15 -L 127.0.0.1:19418:127.0.0.1:9418 bull
 Restart=always
 RestartSec=10
 

@@ -1,0 +1,9 @@
+[Unit]
+Description=9Drive external worker host envelope
+
+[Slice]
+CPUQuota=600%
+MemoryHigh=8G
+MemoryMax=10G
+MemorySwapMax=0
+TasksMax=1024

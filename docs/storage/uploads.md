@@ -10,9 +10,15 @@ The browser and API-key clients upload every file through signed HTTPS S3 multip
 - For uploads and compressed output, the API matches the expected part number in the provider's listing. If the gateway ignores the marker, the API can request one additional page. Missing, duplicate or mismatched parts never advance the acknowledged offset.
 - Explicit signing or capability failures require a compatible account or corrected bucket policy. An offline verification worker leaves the file pending. The API never reads an object to unblock a job.
 
+## Managed S3 quota
+
+The configured S3 limit applies to bytes managed by 9Drive. Admission uses database records for files (including Trash), active multipart reservations, compression copies, private artifacts, and declared archives. Publication replaces a reservation with the published file; confirmed cleanup releases it. Account-level locking prevents competing writers from spending the same space.
+
+Bucket-wide S3 listings run as background audits, including those requested with a manual refresh. Their cached estimates are not used to admit uploads. Objects written outside 9Drive, or left without a database record, are not covered by the managed cap. Use a provider-enforced limit if you need a hard cap across all writers, or dedicate the bucket to 9Drive to avoid untracked external writes.
+
 ## Incomplete S3 multipart uploads
 
-Browser checkpoints expire after 24 hours. Every 15 minutes the backend tries to abort up to 25 sessions idle for 48 hours. Keep bucket credentials valid until it releases quota reservations. Investigate `multipart_expiry_failed` and `multipart_expiry_unavailable` without logging credentials or upload URLs.
+Browser checkpoints expire after 24 hours. Every 30 seconds the backend checks for sessions idle for 48 hours and for pending cancellations, using bounded batches and time budgets. If S3 initiation may have succeeded but no upload ID was recorded, cleanup checks after the 15-minute operation lease. Keep bucket credentials valid until the backend confirms cleanup and releases quota reservations. Investigate `multipart_expiry_failed` and `multipart_expiry_unavailable` without logging credentials or upload URLs.
 
 Provider parts can still incur charges after outages or failed cleanup. Add a lifecycle rule scoped to the actual prefix. Choose a duration longer than 48 hours **and** the longest active upload, measured from initiation, not the last part. Object expiration at the source prefix can delete completed files. Keep temporary ZIP expiration isolated to `.9drive-private/archives/`.
 

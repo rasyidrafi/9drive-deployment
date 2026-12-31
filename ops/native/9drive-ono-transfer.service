@@ -4,12 +4,15 @@ Wants=9drive-ono-transfer-tunnel.service
 After=9drive-ono-transfer-tunnel.service
 
 [Service]
+Slice=app-9driveworkers.slice
 WorkingDirectory=%h/.local/share/9drive/ono-external/transfer-current
 Environment=TRANSFER_REMOTE_TOKEN_FILE=%h/.local/share/9drive/ono-external/secrets/processing.token
 Environment=TRANSFER_DIRECTORY=%h/.local/share/9drive/ono-external/transfer
 Environment=TRANSFER_REMOTE_URL=https://127.0.0.1:19417
 Environment=NODE_EXTRA_CA_CERTS=%h/.local/share/9drive/ono-external/transfer.crt
 Environment=PATH=/usr/bin:/bin
+# Require the provisioned scratch mount; never fall back to writing to the home filesystem.
+ExecStartPre=/usr/bin/mountpoint -q ${TRANSFER_DIRECTORY}
 ExecStart=%h/.local/share/mise/installs/bun/1.5.0/bin/bun src/transfer-direct-worker.ts
 Restart=on-failure
 RestartSec=10

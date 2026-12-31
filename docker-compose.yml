@@ -15,7 +15,7 @@ services:
         contracts: ./9drive/contracts
     environment:
       <<: &required-credentials
-        DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}
+        DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}?connection_limit=${MYSQL_API_CONNECTIONS:-12}
         JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in .env}
         TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY in .env}
       # Filen requires fixed-length uploads without optional checksum trailers.
@@ -27,17 +27,19 @@ services:
 
   rendition-image-worker:
     extends: { file: ./9drive/docker-compose.yml, service: rendition-image-worker }
-    environment: *required-credentials
+    environment: &worker-credentials
+      <<: *required-credentials
+      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@mysql:3306/${MYSQL_DATABASE:-9drive}?connection_limit=${MYSQL_WORKER_CONNECTIONS:-6}
 
   rendition-video-worker:
     extends: { file: ./9drive/docker-compose.yml, service: rendition-video-worker }
-    environment: *required-credentials
+    environment: *worker-credentials
 
   transfer-coordinator:
     extends: { file: ./9drive/docker-compose.yml, service: transfer-coordinator }
     environment:
       <<: *required-credentials
-      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@localhost:3306/${MYSQL_DATABASE:-9drive}?socket=/var/run/mysqld/mysqld.sock
+      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}@localhost:3306/${MYSQL_DATABASE:-9drive}?socket=/var/run/mysqld/mysqld.sock&connection_limit=${MYSQL_WORKER_CONNECTIONS:-6}
 
   frontend:
     extends: { file: ./9drive/docker-compose.yml, service: frontend }

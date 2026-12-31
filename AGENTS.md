@@ -3,6 +3,7 @@
 - This repo owns deployment, nginx, and operational configuration. The `9drive/` application is a separate Git submodule. Read [its coding rules](9drive/AGENTS.md) before changing it. Check both Git statuses; publish the application commit before advancing the deployment pointer.
 - Never run deploy, update, restore, or live-provider operations as validation. Keep credentials, private data, and local environment files out of commits and logs.
 - Run application commands inside the appropriate service. The local [React Doctor skill](.agents/skills/react-doctor/SKILL.md) uses `9drive/frontend`.
+- Push back on materially unsafe, incorrect, or unscalable designs, even if already in production. Explain the concrete failure mode and propose a safer design; do not present a timeout increase or other mitigation as a structural fix.
 
 ## Local memory safety
 
