@@ -1,17 +1,27 @@
 # Rendition coordinators and external workers
 
-Start one image and one video coordinator with the API. They share a private `RENDITION_ROOT` containing queue records, locks, manifests and small JSON receipts. An entry named after a WebP, MP4, VTT or HLS asset contains only its receipt. Keep this directory outside the web root. Create a clean directory at the direct-storage cutover. Never copy old cached media into it.
+Start one image and one video coordinator with the API. They share a private `RENDITION_ROOT` containing queue records, locks, manifests and small JSON receipts. An entry named after a WebP, MP4, VTT or HLS asset contains only its receipt. Keep this directory outside the web root. Create a clean directory only when first switching from the legacy media cache to direct storage. For a host move or restore of an existing direct-storage installation, preserve the publication records. Never copy old cached media into it.
 
 ## Publication
 
 1. Enroll an [external processing worker](../../9drive/workers/README.md) for `image.rendition`, `video.rendition` and `video.frame`. The registered owner must own the source.
 2. A preview request can queue a source-bound job. A coordinator checks the current file and sends an authorized source reference to the selected executor. The executor gets the original directly from S3 and renders using worker-local scratch.
 3. For each output, request a scoped URL and upload directly to S3. Acknowledge its digest, size and name. When storage omits SHA-256, the executor reads back the exact generation and verifies it before acknowledgment. Publication rechecks permissions, source generation, lease and receipt references.
-4. The signed [playback path](playback.md) is available once the coordinator publishes the manifest. A small healthy image may reuse the original. A missing or expired receipt is regenerated through the queue.
+4. The signed [playback path](playback.md) is available once the coordinator publishes the manifest. A small healthy image may reuse the original. Signed URLs expire; the receipts do not. With the current coordinator, a missing local publication can trigger a fresh upload even if its objects are still on S3. Recover the publication before allowing work to claim the affected renditions.
 
 ## Queue and storage
 
-A foreground request can promote a backfill entry. Monitor queue capacity, worker heartbeat and the storage account's free space. Receipt eviction only removes the local publication record. Private S3 artifacts remain subject to source deletion and storage retention. Ensure enough scratch on the external worker for the source, intermediate files and outputs.
+A foreground request can promote a backfill entry. Monitor queue capacity, worker heartbeat and the storage account's free space. Private S3 artifacts remain subject to source deletion and storage retention. Ensure enough scratch on the external worker for the source, intermediate files and outputs.
+
+Receipt age and quota eviction remove the local publication but **do not free S3 space**. A later preview can create a second copy on S3. Bull sets `RENDITION_CACHE_MAX_AGE_MS`, `RENDITION_CACHE_MAX_BYTES` and `RENDITION_ACCOUNT_MAX_BYTES` to `0` on both coordinators to prevent that eviction; monitor local metadata disk usage instead. Invalid records and explicit stale-artifact repair are separate paths. The retention settings are not a deduplication guarantee after corruption, an incomplete upload, or loss of the publication records.
+
+## Backup and host moves
+
+Treat `$RENDITION_ROOT/artifacts` as publication metadata, not a disposable cache. Alongside the MySQL snapshot, take a checksummed, access-restricted backup of this directory and keep a copy off the control host. It contains the source-version manifests, structured playback indexes and S3 receipts, not media bytes. Keep receipt contents and object keys private.
+
+Drain active work and stop the old writers before taking the final paired snapshots. Restore the publication directories before starting the new coordinators or opening traffic to the API. Check the checksum, ownership, current source versions and readable manifests/receipts against the restored database. Compare publication counts by type, including HLS. Don’t restore runtime locks, scratch, pins, eviction state or slot ownership. Review any pending jobs separately rather than copying the old spool wholesale.
+
+If a live destination already has publications, keep valid current ones. Stage and validate missing publications, then install each directory atomically; don’t blindly overwrite a live record. If the matching receipt backup is missing, hold new claims while checking the registered objects for the current source version. Reading and verifying existing playlists can recover the playback index without uploading or deleting any media. Don’t infer that an object is safe to delete just because the local manifest is absent.
 
 ## Runtime settings
 

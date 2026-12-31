@@ -12,6 +12,8 @@ The native 9Drive control plane runs on Bull. The external workers remain on soy
 
 `check-drain.sh` targets Bull by default and reads MySQL in its existing loopback-only container. Only use `check-drain.sh ono` when explicitly inspecting the retired host. Hold the deploy lock and require a complete, zero-lease result before stopping workers or the API. Verify process working directories for all four control services and all six workers against the exact published app revision after switching. Keep the previous release and protected metadata backups; do not resurrect the old host against stale state.
 
+For a control-host migration or database restore, follow the [rendition backup and restore checklist](../../docs/media/renditions.md#backup-and-host-moves). A MySQL snapshot alone cannot restore Preview readiness. Do not enable traffic or processing claims on a destination with a blank rendition publication directory when the source had existing publications.
+
 On Bull, scope the Filen DNS override to the 9Drive service namespaces. Keep the original public HTTPS endpoint and signed URLs unchanged. Render the [loopback nginx vhost template](../native/9drive-filen-loopback.conf.example) with the existing Filen S3 hostname, issue its certificate with Tailscale, and set `FILEN_S3_HOST` in the private `/etc/9drive/filen-loopback.env` used by `9drive-filen-cert.timer`. The vhost is loopback-only and forwards to the existing local Filen gateway. Browsers and external workers never receive localhost URLs. DuckDNS remains the application hostname; the specific network and release details live in the operator's local deployment runbook.
 
 ## Subsequent releases
