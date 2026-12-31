@@ -74,3 +74,36 @@ Median tiga percobaan per versi dan perangkat di Chromium, dengan 240 item dan l
 Refresh cache valid tetap melakukan satu batch izin. Otorisasi ulang menambah waktu pemasangan ulang dari RAM. Baris pertama mobile saat pembukaan awal juga sedikit lebih lambat. Uji E2E HTTPS memeriksa nol HEAD dan GET thumbnail pada refresh, terpisah dari benchmark latensi sintetis.
 
 Untuk mengulang, dari `9drive/frontend` gunakan `../scripts/safe-check.sh bun ../e2e/thumbnail-bench.mjs --playwright ../backend/node_modules/playwright-core --chrome <chromium> --dist <frontend-rilis> --items 240 --remounts 1 --load-more-pages 1 --thumb-latency-ms 75 --out <laporan.json>`. Tambahkan `--check-storage` untuk pengujian integritas dan isolasi penyimpanan lokal.
+
+## Daftar total bug & temuan — grouping 31 Des 2026
+
+Definisi grouping: **DALAM** = bug di repo 9Drive atau bug luar yang bisa difix/dimigasi selesai dari repo 9Drive. **LUAR** = hanya bisa beres di luar repo 9Drive. "Source code" di sini artinya repo 9Drive.
+
+Konteks hitungan: failed job setelah dedupe (367 baris duplikat attempt lama dihapus dari 714) tersisa **347** (341 `processing_jobs` + 6 `ai_jobs`): 221 `ai.preview` sampling, 120 input (`ai.preview` 72, `people.thumbnail` 36, `video.frame` 12), 6 `face.analysis` API 500. Tidak ada failed baru sejak 30 Des 13:40 UTC. File corrupt = 0 baris (semua file teridentifikasi dari fingerprint valid dan `face.analysis`-nya completed).
+
+### DALAM SOURCE CODE — masih HOLD
+
+1. **Sampling helper terlalu strict** (`media-frames/video-reader.ts:335` `validateSession`, `spawnVideo`): helper exit non-zero langsung menggagalkan job walau frame sudah terkumpul; stderr helper dibuang (`stdio: ignore`). Dampak langsung: 221 `ai.preview`.
+2. **Jalur input terlalu keras**: Ono hard-502 saat storage validator berubah tanpa re-pin ketika digest konten sama (`media/input.ts:78` `inspectMediaSource`); worker langsung membakar attempt pada kegagalan fetch input pertama tanpa retry di dalam lease (`processing-worker` `downloadInput`/`readRange`); termasuk dampak ETag sintetis yang bergeser saat upload finalizing. Dampak langsung: 120 baris.
+3. **Latency decrypt Filen tidak ditoleransi**: akar latency di luar (Filen E2E decrypt, inherent, bukan bug), fix/mitigasi di repo 9Drive — retry fetch input dengan backoff, classification `INPUT_UNAVAILABLE` sebagai defer/retry (bukan gagal terminal), toleransi timeout/helper saat range read lambat. Tumpang-tindih dengan nomor 2 dan sebagian window nomor 1, bukan tambahan baris. Jangan kerjakan sampai user membuka kembali fix source code.
+4. **Ono `/claim` + `/heartbeat` 500 dan Prisma query-engine panic pada release 29 Des** (claim transaction `workers/processing.routes.ts`): dampak langsung 6 `face.analysis`; sebagian `ai.preview` jam 07:00 di window yang sama sudah terhitung pada nomor 2. Perlu reproduksi; release sekarang belum terbukti kena.
+5. **Worker stop tanpa graceful drain**: lease hilang senyap dan attempt terbakar saat restart (SIGTERM handling runner worker). Tumpang-tindih dengan window restart pada nomor 2 dan 4. Sisi proseduralnya di luar sudah beres (lihat LUAR nomor 15); sisa teknisnya di sini.
+6. **Error masking / observability buruk**: error mentah hanya tercatat sebagai `EXECUTION_FAILED` code-only tanpa pesan/stack (`processing-worker/runner.ts:383` `logWorkerFailure`); Ono hanya mencatat status HTTP (`http_server_error`); stderr helper dibuang. Tidak menambah baris failed, tetapi membuat 386 attempt 30 Des pagi tidak terdiagnosis dari log.
+7. **Identitas job hilang saat gagal**: params dibersihkan dan `sourceFileId` mayoritas null (lifecycle `processing_jobs`); 597/636 `ai.preview` lama tidak bisa didedupe/ditelusur per file dari DB.
+
+### DALAM SOURCE CODE — sudah FIXED
+
+8. **TTL signed URL preview inline 60 detik** tidak selaras token preview 600 detik → loop renew ~64 detik saat playback (`files/signed-file.ts`). Fixed, sudah deploy (inline 600 detik, attachment tetap 60 detik).
+9. **Pin `If-Match` basi vs ETag gateway `""`** → replica copy ditolak 412 (`s3/browser-artifacts.ts` HEAD-rebind + `thumbnail-replicas/worker-client.ts` exact-modified). Fixed, sudah deploy 31 Des.
+10. **`ResponseContentType` octet-stream untuk key tanpa ekstensi** pada signed read (`s3/browser-artifacts.ts`). Fixed, sudah deploy 31 Des (selalu kirim `ResponseContentType` dari receipt).
+
+### LUAR SOURCE CODE — masih open
+
+11. **ETag native blake3 sebagai bentuk ideal masih tertutup upstream**: filen-cli terbaru 0.3.1 tidak mengizinkan `--etag-hash`, rclone terbaru sudah v1.76.1 yang terpasang (dicek ulang 31 Des 2026), dan standalone `rclone serve s3 --etag-hash blake3` terbukti regresi (Range dibalas 200, If-Match diabaikan). Dampak gagalnya masuk nomor 2 di atas via re-pin; yang di luar ini hanya bentuk ideal upstream-nya. Observasi pasca-proxy 31 Des 02:00–02:36 UTC: 0 error input di Ono (window pendek, pantau terus); drift finalizing belum terbukti.
+
+### LUAR SOURCE CODE — sudah FIXED
+
+12. **Perubahan gateway di bull** (`compose.yaml`, `caddy/Caddyfile`, `etag-proxy/proxy.py`) sudah di-commit sebagai `1f7050f` di repo filen-server (belum di-push); binary rclone 81MB dan file backup tetap lokal ter-ignore, secret scan pada staged diff bersih.
+13. **Range dibalas 200, bukan 206** oleh rclone 1.74.4 bawaan filen-cli (bug library gofakes3) → fixed di bull dengan bind-mount rclone 1.76.1 lewat `--rclone-binary` (sesi `01a2c9a1`), terverifikasi masih benar.
+14. **ETag gateway selalu `""`** → fixed di bull dengan `etag-proxy` di depan filen-cli serve: ETag sintetis stabil dari ukuran + Last-Modified, conditional `If-Match`/`If-None-Match` dievaluasi di proxy, Caddy tidak lagi strip ETag. Terverifikasi sampai URL publik (HEAD stabil, conditional benar, Range 206 identik byte, PUT/GET/DELETE round-trip OK).
+15. **Deploy/restart tanpa drain** → fixed secara prosedural di luar dengan `ops/release/check-drain.sh` dan aturan deploy-lock + drain-gate di `current_deployment.md`. Sisa teknis graceful-drain ada pada nomor 5 di atas.
