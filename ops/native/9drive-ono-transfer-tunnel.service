@@ -1,8 +1,8 @@
 [Unit]
-Description=9Drive private transfer transport to Ono
+Description=9Drive private transfer transport to Bull
 
 [Service]
-ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=15 -L 127.0.0.1:19417:127.0.0.1:9417 ono
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=15 -L 127.0.0.1:19417:127.0.0.1:9417 bull
 Restart=always
 RestartSec=10
 

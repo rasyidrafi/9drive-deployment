@@ -1,0 +1,9 @@
+[Unit]
+Description=Renew the 9Drive loopback Filen TLS certificate
+After=tailscaled.service nginx.service
+Requires=tailscaled.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/9drive/filen-loopback.env
+ExecStart=/usr/local/sbin/9drive-renew-filen-cert

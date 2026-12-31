@@ -6,6 +6,14 @@ The release script upgrades an existing Linux Compose deployment with the direct
 
 The move to external workers requires a coordinated upgrade. Drain uploads and leases. Stop all old writers and local executors, preserve originals and back up MySQL and protected configuration. Keep obsolete media caches out of the new receipts directory. The database migrations replace local media blobs with metadata, requeue saved manual selections and invalidate obsolete derived records. A pre-cutover binary cannot consume the new schema. Use matching control images and worker clients throughout the cutover.
 
+## Native Bull deployment
+
+The native 9Drive control plane runs on Bull. The external workers remain on soy-wb: compression, processing, thumbnail and transfer use Bun directly on the host; AI and face use their existing host Python environment. The `9drive-ono-*` worker unit names are historical. The committed thumbnail and transfer SSH tunnel units connect to Bull.
+
+`check-drain.sh` targets Bull by default and reads MySQL in its existing loopback-only container. Only use `check-drain.sh ono` when explicitly inspecting the retired host. Hold the deploy lock and require a complete, zero-lease result before stopping workers or the API. Verify process working directories for all four control services and all six workers against the exact published app revision after switching. Keep the previous release and protected metadata backups; do not resurrect the old host against stale state.
+
+On Bull, scope the Filen DNS override to the 9Drive service namespaces. Keep the original public HTTPS endpoint and signed URLs unchanged. Render the [loopback nginx vhost template](../native/9drive-filen-loopback.conf.example) with the existing Filen S3 hostname, issue its certificate with Tailscale, and set `FILEN_S3_HOST` in the private `/etc/9drive/filen-loopback.env` used by `9drive-filen-cert.timer`. The vhost is loopback-only and forwards to the existing local Filen gateway. Browsers and external workers never receive localhost URLs. DuckDNS remains the application hostname; the specific network and release details live in the operator's local deployment runbook.
+
 ## Subsequent releases
 
 The script requires running backend, frontend, image and video coordinators, and a transfer coordinator with the `io.9drive.control-plane=direct-s3-v1` image label. It rejects obsolete local executor containers, including stopped orphans. Maintain the existing MySQL volume and container. Check the schema for image rollback compatibility before using automation.
