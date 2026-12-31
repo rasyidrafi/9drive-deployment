@@ -99,7 +99,9 @@ Konteks hitungan: failed job setelah dedupe (367 baris duplikat attempt lama dih
 
 ### LUAR SOURCE CODE — masih open
 
-11. **ETag native blake3 sebagai bentuk ideal masih tertutup upstream**: filen-cli terbaru 0.3.1 tidak mengizinkan `--etag-hash`, rclone terbaru sudah v1.76.1 yang terpasang (dicek ulang 31 Des 2026), dan standalone `rclone serve s3 --etag-hash blake3` terbukti regresi (Range dibalas 200, If-Match diabaikan). Dampak gagalnya masuk nomor 2 di atas via re-pin; yang di luar ini hanya bentuk ideal upstream-nya. Observasi pasca-proxy 31 Des 02:00–02:36 UTC: 0 error input di Ono (window pendek, pantau terus); drift finalizing belum terbukti.
+Tidak ada bug luar source code yang masih open.
+
+Catatan (bukan bug): bentuk ideal ETag native blake3 tertutup upstream — filen-cli terbaru 0.3.1 tidak mengizinkan `--etag-hash`, rclone terbaru sudah v1.76.1 yang terpasang (dicek ulang 31 Des 2026), dan standalone `rclone serve s3 --etag-hash blake3` terbukti regresi (Range dibalas 200, If-Match diabaikan). Ini keterbatasan upstream, bukan bug sistem: ETag sintetis proxy sudah bekerja, dampak drift finalizing masuk nomor 2 di atas via re-pin, dan observasi pasca-proxy 31 Des 02:00–02:36 UTC tercatat 0 error input di Ono (window pendek, pantau terus).
 
 ### LUAR SOURCE CODE — sudah FIXED
 
