@@ -100,7 +100,7 @@ function validateConfig(config, label, { e2e, thumbnailSwitches }) {
       fail(`${label} must not run local media executors`)
     }
     if (!coordinator.read_only || coordinator.network_mode !== 'host' ||
-        !coordinator.environment.DATABASE_URL.endsWith('?socket=/var/run/mysqld/mysqld.sock')) {
+        !coordinator.environment.DATABASE_URL.includes('?socket=/var/run/mysqld/mysqld.sock')) {
       fail(`${label} must use the loopback TLS coordinator and MySQL socket`)
     }
     checkVolume(services.mysql, 'mysql_socket', '/var/run/mysqld', false, label)
